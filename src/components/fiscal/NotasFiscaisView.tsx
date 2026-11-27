@@ -18,9 +18,12 @@ import {
   ExternalLink,
   DollarSign,
   TrendingUp,
-  FileCheck
+  FileCheck,
+  Hash,
+  Save
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
+import { carregarNumeracaoFiscal, salvarNumeracaoFiscal } from '../../services/vendasService';
 
 interface FilialItem {
   id: string | number;
@@ -83,6 +86,17 @@ export const NotasFiscaisView: React.FC<NotasFiscaisViewProps> = ({ profile, com
   // Modal de Pré-visualização do DANFE
   const [modalDanfe, setModalDanfe] = useState<{ isOpen: boolean; pdfUrl: string; chave: string; numero: string } | null>(null);
 
+  // Controle Manual de Série e Próximo Número por Filial (Resolução de Duplicidade SEFAZ 539)
+  const podeConfigurarNumeracao = ['ADMIN', 'SUPER_ADMIN', 'OWNER', 'DONO', 'ADMINISTRADOR', 'GERENTE'].includes(
+    String(profile?.role || '').toUpperCase()
+  );
+  const [configFilialId, setConfigFilialId] = useState<string>('');
+  const [configSerie, setConfigSerie] = useState<string>('2');
+  const [configProximoNumero, setConfigProximoNumero] = useState<string>('918');
+  const [loadingNumeracao, setLoadingNumeracao] = useState<boolean>(false);
+  const [salvandoNumeracao, setSalvandoNumeracao] = useState<boolean>(false);
+  const [feedbackNumeracao, setFeedbackNumeracao] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
+
   // Função para resolver logo da filial
   const getFilialLogo = (filialNome?: string, logoUrl?: string): string => {
     if (logoUrl && (logoUrl.startsWith('http') || logoUrl.startsWith('/'))) {
@@ -139,6 +153,71 @@ export const NotasFiscaisView: React.FC<NotasFiscaisViewProps> = ({ profile, com
   useEffect(() => {
     carregarNotas();
   }, [company?.id]);
+
+  // Definir filial inicial para o painel de numeração fiscal
+  useEffect(() => {
+    if (selectedFilialId && selectedFilialId !== 'TODAS') {
+      setConfigFilialId(String(selectedFilialId));
+      return;
+    }
+    if (!configFilialId) {
+      const inicial = profile?.filial_id || (filiais && filiais.length > 0 ? filiais[0].id : '');
+      if (inicial) setConfigFilialId(String(inicial));
+    }
+  }, [selectedFilialId, profile?.filial_id, filiais]);
+
+  // Carregar série e próximo número do Supabase ao selecionar filial
+  useEffect(() => {
+    let ativo = true;
+    const empId = company?.id || profile?.empresa_id || null;
+    if (!configFilialId && !empId) return;
+
+    setLoadingNumeracao(true);
+    carregarNumeracaoFiscal({ filialId: configFilialId || null, empresaId: empId })
+      .then((res) => {
+        if (!ativo) return;
+        setConfigSerie(String(res.serie || 2));
+        setConfigProximoNumero(String(res.proximoNumero || 918));
+      })
+      .catch((err) => {
+        console.warn('Aviso ao carregar numeração fiscal da filial:', err);
+      })
+      .finally(() => {
+        if (ativo) setLoadingNumeracao(false);
+      });
+
+    return () => {
+      ativo = false;
+    };
+  }, [configFilialId, company?.id, profile?.empresa_id]);
+
+  const handleSalvarNumeracao = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedbackNumeracao(null);
+    setSalvandoNumeracao(true);
+    try {
+      const empId = company?.id || profile?.empresa_id || null;
+      const res = await salvarNumeracaoFiscal({
+        filialId: configFilialId || null,
+        empresaId: empId,
+        serie: configSerie,
+        proximoNumero: configProximoNumero
+      });
+      setConfigSerie(String(res.serie));
+      setConfigProximoNumero(String(res.proximoNumero));
+      setFeedbackNumeracao({
+        tipo: 'sucesso',
+        texto: `Numeração salva! Próxima emissão sairá com Série ${res.serie}, Nº ${res.proximoNumero}.`
+      });
+    } catch (err: any) {
+      setFeedbackNumeracao({
+        tipo: 'erro',
+        texto: err?.message || 'Não foi possível salvar a numeração fiscal.'
+      });
+    } finally {
+      setSalvandoNumeracao(false);
+    }
+  };
 
   // Filtragem
   const notasFiltradas = useMemo(() => {
@@ -339,6 +418,122 @@ export const NotasFiscaisView: React.FC<NotasFiscaisViewProps> = ({ profile, com
           </button>
         </div>
       </div>
+
+      {/* 1.5 CONFIGURAÇÃO MANUAL DE SÉRIE E NUMERAÇÃO DA NF-E POR FILIAL */}
+      {podeConfigurarNumeracao && (
+        <form
+          onSubmit={handleSalvarNumeracao}
+          className="bg-zinc-900/70 border border-[#6A0DAD]/35 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg shadow-purple-950/10"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-lg bg-[#6A0DAD]/20 border border-[#6A0DAD]/40 text-purple-300">
+                <Hash size={17} />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-white">
+                  Configuração de Numeração Fiscal (Anti-Duplicidade SEFAZ 539)
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Defina a Série exclusiva e o Próximo Número da NF-e para evitar conflitos com outro emissor no mesmo CNPJ
+                </p>
+              </div>
+            </div>
+            {loadingNumeracao && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-purple-300">
+                <RefreshCw size={12} className="animate-spin" /> Sincronizando banco...
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+            <div className="lg:col-span-5">
+              <label className="block text-[11px] font-semibold text-zinc-300 mb-1.5">
+                Filial
+              </label>
+              <select
+                value={configFilialId}
+                onChange={(e) => {
+                  setConfigFilialId(e.target.value);
+                  setFeedbackNumeracao(null);
+                }}
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-[#6A0DAD] rounded-xl px-3 py-2.5 text-xs text-white outline-none transition-all"
+              >
+                {(filiais || []).map(f => (
+                  <option key={f.id} value={String(f.id)}>
+                    {f.nome || f.razao_social}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="lg:col-span-2">
+              <label className="block text-[11px] font-semibold text-zinc-300 mb-1.5">
+                Série da NF-e
+              </label>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={configSerie}
+                onChange={(e) => setConfigSerie(e.target.value)}
+                required
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-[#6A0DAD] rounded-xl px-3 py-2.5 text-xs text-white font-mono font-bold outline-none transition-all"
+                placeholder="Ex: 3"
+              />
+            </div>
+
+            <div className="lg:col-span-3">
+              <label className="block text-[11px] font-semibold text-zinc-300 mb-1.5">
+                Próximo Número da NF-e
+              </label>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={configProximoNumero}
+                onChange={(e) => setConfigProximoNumero(e.target.value)}
+                required
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-[#6A0DAD] rounded-xl px-3 py-2.5 text-xs text-white font-mono font-bold outline-none transition-all"
+                placeholder="Ex: 925"
+              />
+            </div>
+
+            <div className="lg:col-span-2">
+              <button
+                type="submit"
+                disabled={salvandoNumeracao || loadingNumeracao}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#6A0DAD] hover:bg-[#500885] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-[#6A0DAD]/25 transition-all cursor-pointer"
+              >
+                {salvandoNumeracao ? (
+                  <>
+                    <RefreshCw size={13} className="animate-spin" />
+                    <span>Salvando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save size={13} />
+                    <span>Salvar Numeração</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {feedbackNumeracao && (
+            <div
+              className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 border ${
+                feedbackNumeracao.tipo === 'sucesso'
+                  ? 'bg-emerald-950/40 border-emerald-600/40 text-emerald-300'
+                  : 'bg-red-950/40 border-red-600/40 text-red-300'
+              }`}
+            >
+              {feedbackNumeracao.tipo === 'sucesso' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+              <span>{feedbackNumeracao.texto}</span>
+            </div>
+          )}
+        </form>
+      )}
 
       {/* 2. BARRA DE FILTROS */}
       <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 space-y-4">

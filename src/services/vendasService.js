@@ -220,14 +220,151 @@ function getFiscalServiceConfig() {
 }
 
 /**
+ * Carrega Série e Próximo Número da NF-e diretamente do Supabase (filiais -> configuracoes_fiscais -> notas_fiscais).
+ */
+export async function carregarNumeracaoFiscal({ filialId = null, empresaId = null } = {}) {
+    let serie = 2;
+    let proximoNumero = null;
+    let fonte = 'notas_fiscais';
+    let suportadoNoBanco = true;
+
+    if (filialId) {
+        const { data: filialNum, error: filErr } = await supabase
+            .from('filiais')
+            .select('nfe_serie, nfe_proximo_numero')
+            .eq('id', filialId)
+            .maybeSingle();
+
+        if (!filErr && filialNum) {
+            if (Number(filialNum.nfe_serie) > 0) {
+                serie = parseInt(filialNum.nfe_serie, 10);
+            }
+            if (Number(filialNum.nfe_proximo_numero) > 0) {
+                proximoNumero = parseInt(filialNum.nfe_proximo_numero, 10);
+                fonte = 'filiais';
+            }
+        } else if (filErr && (filErr.code === '42703' || /nfe_serie|nfe_proximo_numero/i.test(String(filErr.message || '')))) {
+            suportadoNoBanco = false;
+        }
+    }
+
+    if ((!proximoNumero || proximoNumero <= 0) && empresaId) {
+        const { data: cfgNum, error: cfgErr } = await supabase
+            .from('configuracoes_fiscais')
+            .select('nfe_serie, nfe_proximo_numero')
+            .eq('tenant_id', empresaId)
+            .maybeSingle();
+
+        if (!cfgErr && cfgNum) {
+            if (Number(cfgNum.nfe_serie) > 0 && fonte !== 'filiais') {
+                serie = parseInt(cfgNum.nfe_serie, 10);
+            }
+            if (Number(cfgNum.nfe_proximo_numero) > 0) {
+                proximoNumero = parseInt(cfgNum.nfe_proximo_numero, 10);
+                fonte = 'configuracoes_fiscais';
+                suportadoNoBanco = true;
+            }
+        } else if (cfgErr && (cfgErr.code === '42703' || /nfe_serie|nfe_proximo_numero/i.test(String(cfgErr.message || '')))) {
+            suportadoNoBanco = false;
+        }
+    }
+
+    if (!proximoNumero || proximoNumero <= 0) {
+        let nfQuery = supabase
+            .from('notas_fiscais')
+            .select('numero_nfe')
+            .eq('serie', serie)
+            .order('numero_nfe', { ascending: false })
+            .limit(1);
+
+        if (empresaId) {
+            nfQuery = nfQuery.eq('empresa_id', empresaId);
+        }
+
+        const { data: ultimaNota } = await nfQuery.maybeSingle();
+        if (ultimaNota?.numero_nfe) {
+            proximoNumero = Math.max(parseInt(ultimaNota.numero_nfe, 10), 917) + 1;
+        } else {
+            proximoNumero = 918;
+        }
+    }
+
+    return {
+        serie,
+        proximoNumero,
+        suportadoNoBanco,
+        fonte
+    };
+}
+
+/**
+ * Salva Série e Próximo Número da NF-e diretamente nas tabelas do Supabase.
+ */
+export async function salvarNumeracaoFiscal({ filialId = null, empresaId = null, serie, proximoNumero }) {
+    const serieInt = parseInt(serie, 10);
+    const numeroInt = parseInt(proximoNumero, 10);
+
+    if (!Number.isInteger(serieInt) || serieInt < 1) {
+        throw new Error('Informe uma Série da NF-e válida (número inteiro maior ou igual a 1).');
+    }
+    if (!Number.isInteger(numeroInt) || numeroInt < 1) {
+        throw new Error('Informe um Próximo Número da NF-e válido (número inteiro maior ou igual a 1).');
+    }
+
+    const payloadNum = {
+        nfe_serie: serieInt,
+        nfe_proximo_numero: numeroInt
+    };
+
+    let atualizouAlguma = false;
+    let erroSchemaAusente = false;
+
+    if (filialId) {
+        const { error: filUpdErr } = await supabase
+            .from('filiais')
+            .update(payloadNum)
+            .eq('id', filialId);
+
+        if (!filUpdErr) {
+            atualizouAlguma = true;
+        } else if (filUpdErr.code === '42703' || /nfe_serie|nfe_proximo_numero/i.test(String(filUpdErr.message || ''))) {
+            erroSchemaAusente = true;
+        } else {
+            throw filUpdErr;
+        }
+    }
+
+    if (empresaId) {
+        const { error: cfgUpdErr } = await supabase
+            .from('configuracoes_fiscais')
+            .update(payloadNum)
+            .eq('tenant_id', empresaId);
+
+        if (!cfgUpdErr) {
+            atualizouAlguma = true;
+        } else if (cfgUpdErr.code === '42703' || /nfe_serie|nfe_proximo_numero/i.test(String(cfgUpdErr.message || ''))) {
+            erroSchemaAusente = true;
+        }
+    }
+
+    if (!atualizouAlguma && erroSchemaAusente) {
+        throw new Error('As colunas nfe_serie e nfe_proximo_numero ainda não existem no Supabase. Execute o script SQL "add_nfe_numeracao_filiais.sql".');
+    }
+
+    return { serie: serieInt, proximoNumero: numeroInt };
+}
+
+/**
  * Emite Nota Fiscal Eletrônica (NF-e modelo 55) via micro-serviço Python (FastAPI + PyNFe)
  * para a SEFAZ-PA (SVRS), utilizando o Certificado A1 configurado para o Tenant.
  *
  * @param {Object} params
  * @param {string} params.vendaId ID da venda no Supabase
  * @param {number} [params.ambiente] 1=Produção, 2=Homologação (default: 2)
+ * @param {number} [params.serieOverride] Série manual opcional
+ * @param {number} [params.numeroOverride] Número inicial manual opcional
  */
-export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
+export async function emitirNfeVenda({ vendaId, ambiente = 2, serieOverride = null, numeroOverride = null }) {
     if (!vendaId) {
         throw new Error('ID da venda não fornecido para emissão fiscal.');
     }
@@ -248,9 +385,9 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
         throw new Error('Venda não possui vínculo com nenhuma empresa/tenant.');
     }
 
-    // 2. Carregar empresa, filial, configurações fiscais, itens reais da venda e destinatário (public.clientes)
+    // 2. Carregar empresa, filial, configurações fiscais, numeração real, itens da venda e destinatário
     const filialId = venda.filial_id;
-    const [empresaRes, configFiscalRes, filialRes, itensVendaRes, clienteRes] = await Promise.all([
+    const [empresaRes, configFiscalRes, filialRes, itensVendaRes, clienteRes, numeracaoDb, sessionRes] = await Promise.all([
         supabase.from('companies').select('*').eq('id', empresaId).single(),
         supabase.from('configuracoes_fiscais').select('*').eq('tenant_id', empresaId).maybeSingle(),
         filialId ? supabase.from('filiais').select('*').eq('id', filialId).maybeSingle() : Promise.resolve({ data: null }),
@@ -261,8 +398,12 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
                 .select('id, nome, cpf_cnpj, telefone, email, logradouro, numero, complemento, bairro, cidade, uf, cep')
                 .eq('id', venda.cliente_id)
                 .maybeSingle()
-            : Promise.resolve({ data: null })
+            : Promise.resolve({ data: null }),
+        carregarNumeracaoFiscal({ filialId, empresaId }),
+        supabase.auth.getSession()
     ]);
+
+    const supabaseUserToken = sessionRes?.data?.session?.access_token || null;
 
     const empresa = empresaRes.data;
     const configFiscal = configFiscalRes.data;
@@ -480,10 +621,18 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
             })()
         ];
 
+    const serieFinal = (serieOverride && parseInt(serieOverride, 10) > 0)
+        ? parseInt(serieOverride, 10)
+        : numeracaoDb.serie;
+    const numeroInicial = (numeroOverride && parseInt(numeroOverride, 10) > 0)
+        ? parseInt(numeroOverride, 10)
+        : numeracaoDb.proximoNumero;
+
     const payload = {
         venda_id: venda.id,
-        numero_nfe: null, // Deixa o microserviço fiscal determinar atomicamente via next_nfe_number
-        serie: 2,         // Série 2 Fixa
+        empresa_id: empresaId,
+        numero_nfe: numeroInicial,
+        serie: serieFinal,
         natureza_operacao: 'Venda de mercadoria adquirida ou recebida de terceiros',
         ambiente: ambienteFinal,
         forma_pagamento: venda.forma_pagamento || 'DINHEIRO',
@@ -522,11 +671,16 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
         certificado_senha: configFiscal.certificado_senha_criptografada
     };
 
+    const requestHeaders = {
+        ...fiscalHeaders,
+        ...(supabaseUserToken ? { 'X-Supabase-Auth': supabaseUserToken } : {})
+    };
+
     // 5. Enviar ao micro-serviço Python
     try {
         const response = await fetch(`${fiscalServiceBaseUrl}/api/v1/nfe/emitir`, {
             method: 'POST',
-            headers: fiscalHeaders,
+            headers: requestHeaders,
             body: JSON.stringify(payload)
         });
 
@@ -537,22 +691,43 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
 
         const data = await response.json();
 
-        // 6. Atualizar a venda no Supabase com o resultado da SEFAZ
+        // 6. Atualizar a venda e o contador oficial no Supabase com o resultado da SEFAZ
         if (data.sucesso && data.chave_acesso) {
-            const numeroFinalNfe = parseInt(data.numero_nfe || 918, 10);
-            const serieFinalNfe = parseInt(data.serie || 2, 10);
+            const numeroFinalNfe = parseInt(data.numero_nfe || numeroInicial, 10);
+            const serieFinalNfe = parseInt(data.serie || serieFinal, 10);
 
-            await supabase
+            const updateVendaPayload = {
+                nfe_status: 'EMITIDA',
+                nfe_id: data.chave_acesso,
+                nfe_numero: numeroFinalNfe,
+                nfe_serie: serieFinalNfe,
+                nfe_pdf_url: data.pdf_url || null,
+                nfe_xml_url: data.xml_url || null,
+                nfe_erro_detalhe: null
+            };
+
+            const { error: updVendaErr } = await supabase
                 .from('vendas')
-                .update({
-                    nfe_status: 'EMITIDA',
-                    nfe_id: data.chave_acesso,
-                    nfe_numero: numeroFinalNfe,
-                    nfe_pdf_url: data.pdf_url || null,
-                    nfe_xml_url: data.xml_url || null,
-                    nfe_erro_detalhe: null
-                })
+                .update(updateVendaPayload)
                 .eq('id', vendaId);
+
+            if (updVendaErr && (updVendaErr.code === '42703' || /nfe_serie/i.test(String(updVendaErr.message || '')))) {
+                const { nfe_serie: _omitSerie, ...fallbackUpdate } = updateVendaPayload;
+                await supabase
+                    .from('vendas')
+                    .update(fallbackUpdate)
+                    .eq('id', vendaId);
+            }
+
+            // Garante incremento do contador no banco (numero_utilizado + 1)
+            await salvarNumeracaoFiscal({
+                filialId,
+                empresaId,
+                serie: serieFinalNfe,
+                proximoNumero: numeroFinalNfe + 1
+            }).catch((errNumUpd) => {
+                console.warn('⚠️ [vendasService] Aviso ao sincronizar próximo número no Supabase:', errNumUpd?.message || errNumUpd);
+            });
 
             // Persistir registro detalhado na tabela public.notas_fiscais
             try {
@@ -577,6 +752,16 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2 }) {
                 console.error('⚠️ [vendasService] Erro ao persistir em notas_fiscais:', nfPersistErr);
             }
         } else {
+            // Se houve auto-incremento no Python antes da falha (ex.: esgotou tentativas 539), sincronizar próximo número atualizado
+            if (data?.numero_nfe && parseInt(data.numero_nfe, 10) > numeroInicial) {
+                await salvarNumeracaoFiscal({
+                    filialId,
+                    empresaId,
+                    serie: parseInt(data.serie || serieFinal, 10),
+                    proximoNumero: parseInt(data.numero_nfe, 10)
+                }).catch(() => {});
+            }
+
             await supabase
                 .from('vendas')
                 .update({

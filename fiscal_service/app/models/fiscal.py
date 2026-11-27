@@ -48,8 +48,9 @@ class EmitenteFiscalModel(BaseModel):
 
 class EmitirNfeRequest(BaseModel):
     venda_id: str
-    numero_nfe: Optional[int] = Field(default=None, description="Número da NF-e (se None, calculado atomicamente via next_nfe_number)")
-    serie: int = Field(default=2, description="Série da NF-e (Fixada em 2)")
+    empresa_id: Optional[str] = None
+    numero_nfe: Optional[int] = Field(default=None, description="Número inicial da NF-e (se None, lido da configuração da filial/empresa no Supabase)")
+    serie: Optional[int] = Field(default=None, description="Série da NF-e (lida da configuração da filial/empresa no Supabase; fallback 2)")
     natureza_operacao: str = Field(default="VENDA DE MERCADORIA")
     ambiente: Optional[int] = Field(default=None, description="1=Produção, 2=Homologação. Se omitido, usa o do servidor")
     forma_pagamento: str = Field(default="DINHEIRO")
@@ -73,6 +74,7 @@ class NfeResponse(BaseModel):
     protocolo: Optional[str] = None
     numero_nfe: Optional[int] = None
     serie: Optional[int] = None
+    tentativas: Optional[int] = None
     motivo: Optional[str] = None
     xml_url: Optional[str] = None
     pdf_url: Optional[str] = None

@@ -14,7 +14,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { emitirNfseStub } from '../services/fiscal';
 import { generatePromoCopyAI, getStaticPromoFallback } from '../services/groqService';
-import { atualizarVendaAposCriacao, emitirNfeVenda } from '../services/vendasService';
+import { atualizarVendaAposCriacao, carregarNumeracaoFiscal, emitirNfeVenda, salvarNumeracaoFiscal } from '../services/vendasService';
 import { hasFeature } from '../utils/featureFlags';
 import SaasDashboard from '../pages/SaaS/SaasDashboard';
 import SaasTenants from '../pages/SaaS/SaasTenants';
@@ -989,6 +989,10 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   const [companyFaturas, setCompanyFaturas] = useState([]);
   const [isFiscalLoading, setIsFiscalLoading] = useState(false);
   const [modalNfePdf, setModalNfePdf] = useState(null); // { chave, pdfUrl }
+  const [nfeAjusteNumeracaoAberto, setNfeAjusteNumeracaoAberto] = useState(false);
+  const [nfeSerieAjuste, setNfeSerieAjuste] = useState('');
+  const [nfeNumeroAjuste, setNfeNumeroAjuste] = useState('');
+  const [salvandoNfeAjuste, setSalvandoNfeAjuste] = useState(false);
   const [loadingAdmin, setLoadingAdmin] = useState(false);
 
   // --- VEXTRON LAB: MURAL E DIAGNÓSTICO ---
@@ -2996,7 +3000,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           try {
             const { data: nfeExistente } = await supabase
               .from('notas_fiscais')
-              .select('id, numero_nfe, chave_acesso, danfe_pdf_url, status')
+              .select('id, numero_nfe, serie, chave_acesso, danfe_pdf_url, status')
               .eq('venda_id', pdvReciboDados.venda_id)
               .in('status', ['AUTORIZADA', 'EMITIDA'])
               .order('created_at', { ascending: false })
@@ -3025,6 +3029,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                 nfe_status: 'EMITIDA',
                 nfe_id: nfeJaEmitida.chave_acesso || prev.nfe_id,
                 nfe_numero: nfeJaEmitida.numero_nfe || prev.nfe_numero,
+                nfe_serie: nfeJaEmitida.serie || prev.nfe_serie,
                 nfe_pdf_url: nfeJaEmitida.danfe_pdf_url || prev.nfe_pdf_url
               } : {})
             };
@@ -6627,7 +6632,55 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     }
   };
 
-  const handleEmitirNfePdv = async (reciboDados) => {
+  const abrirAjusteNumeracaoNfe = async (reciboDados) => {
+    const filialRef = reciboDados?.filial_id || activeFilialId || profile?.filial_id || null;
+    const empresaRef = reciboDados?.empresa_id || company?.id || profile?.empresa_id || null;
+    setNfeAjusteNumeracaoAberto(true);
+    try {
+      const { serie, proximoNumero } = await carregarNumeracaoFiscal({
+        filialId: filialRef,
+        empresaId: empresaRef,
+      });
+      setNfeSerieAjuste(String(serie || 2));
+      setNfeNumeroAjuste(String(proximoNumero || 1));
+    } catch {
+      setNfeSerieAjuste((prev) => prev || '2');
+      setNfeNumeroAjuste((prev) => prev || '1');
+    }
+  };
+
+  const handleSalvarAjusteNumeracaoNfe = async (emitirAposSalvar = false) => {
+    const serieNum = Math.max(1, parseInt(nfeSerieAjuste, 10) || 2);
+    const proximoNum = Math.max(1, parseInt(nfeNumeroAjuste, 10) || 1);
+    const filialRef = pdvReciboDados?.filial_id || activeFilialId || profile?.filial_id || null;
+    const empresaRef = pdvReciboDados?.empresa_id || company?.id || profile?.empresa_id || null;
+    setSalvandoNfeAjuste(true);
+    try {
+      const salvo = await salvarNumeracaoFiscal({
+        filialId: filialRef,
+        empresaId: empresaRef,
+        serie: serieNum,
+        proximoNumero: proximoNum,
+      });
+      setNfeSerieAjuste(String(salvo.serie));
+      setNfeNumeroAjuste(String(salvo.proximoNumero));
+      if (emitirAposSalvar && pdvReciboDados?.venda_id) {
+        await handleEmitirNfePdv(pdvReciboDados, {
+          serieOverride: salvo.serie,
+          numeroOverride: salvo.proximoNumero,
+        });
+      } else {
+        setNfeAjusteNumeracaoAberto(false);
+        alert(`Numeração fiscal salva: Série ${salvo.serie}, Próximo Nº ${salvo.proximoNumero}.`);
+      }
+    } catch (err) {
+      alert('Erro ao salvar numeração fiscal: ' + (err?.message || err));
+    } finally {
+      setSalvandoNfeAjuste(false);
+    }
+  };
+
+  const handleEmitirNfePdv = async (reciboDados, overrides = {}) => {
     const isMasterOrAdmin = ['SUPER_ADMIN', 'ADMIN', 'OWNER'].includes(profile?.role) || company?.id === 'MASTER';
     if (!isMasterOrAdmin && !hasFeature(company, 'emitir_nfe')) {
       alert('Recurso Indisponível: O plano atual da sua empresa não possui suporte para Emissão de NF-e. Faça um upgrade para utilizar esta funcionalidade.');
@@ -6643,7 +6696,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     try {
       const data = await emitirNfeVenda({
         vendaId: reciboDados.venda_id,
-        ambiente: Number(fiscalAmbiente || 2) // 1 = Produção Oficial SEFAZ, 2 = Homologação
+        ambiente: Number(fiscalAmbiente || 2), // 1 = Produção Oficial SEFAZ, 2 = Homologação
+        serieOverride: overrides?.serieOverride ?? null,
+        numeroOverride: overrides?.numeroOverride ?? null,
       });
 
       if (!data || !data.sucesso) {
@@ -6654,9 +6709,12 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       setPdvReciboDados(prev => ({
         ...prev,
         nfe_id: data.chave_acesso,
+        nfe_numero: data.numero_nfe || prev?.nfe_numero,
+        nfe_serie: data.serie || prev?.nfe_serie,
         nfe_pdf_url: pdfUrl,
         nfe_status: 'EMITIDA'
       }));
+      setNfeAjusteNumeracaoAberto(false);
 
       // Abrir Modal amigável com opção para visualizar e baixar o PDF da Nota Fiscal
       setModalNfePdf({
@@ -6666,7 +6724,11 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
 
     } catch (err) {
       console.error('Erro ao emitir NF-e:', err);
-      alert('Falha na Emissão: ' + err.message);
+      const msgErro = String(err?.message || '');
+      if (msgErro.includes('539') || msgErro.toLowerCase().includes('duplicidade')) {
+        abrirAjusteNumeracaoNfe(reciboDados);
+      }
+      alert('Falha na Emissão: ' + msgErro);
     } finally {
       setIsFiscalLoading(false);
     }
@@ -32485,7 +32547,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                 {pdvReciboDados.nfe_status === 'EMITIDA' ? (
                   <div className="flex flex-col sm:flex-row gap-2 w-full">
                     <div className="flex-1 bg-green-950/30 border border-green-800/50 text-green-400 font-bold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-sm">
-                      <CheckCircle2 size={15} /> NF-e Autorizada {pdvReciboDados.nfe_numero ? `(Nº ${pdvReciboDados.nfe_numero})` : ''}
+                      <CheckCircle2 size={15} /> NF-e Autorizada {pdvReciboDados.nfe_numero ? `(${pdvReciboDados.nfe_serie ? `Série ${pdvReciboDados.nfe_serie} · ` : ''}Nº ${pdvReciboDados.nfe_numero})` : ''}
                     </div>
                     {pdvReciboDados.nfe_pdf_url && (
                       <button
@@ -32507,22 +32569,96 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                     Apenas administradores ou RH possuem permissão para emitir documentos fiscais
                   </div>
                 ) : ['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(profile?.role) ? (
-                  <button
-                    type="button"
-                    onClick={() => handleEmitirNfePdv(pdvReciboDados)}
-                    disabled={isFiscalLoading}
-                    className="w-full bg-[#6A0DAD] hover:bg-[#500885] disabled:bg-[#111111] disabled:text-gray-650 text-white font-bold py-2.5 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-[#6A0DAD]/20 cursor-pointer"
-                  >
-                    {isFiscalLoading ? (
-                      <>
-                        <Loader2 size={14} className="animate-spin" /> Emitindo Nota Fiscal no SEFAZ...
-                      </>
-                    ) : (
-                      <>
-                        <FileText size={14} /> Emitir Nota Fiscal (NF-e)
-                      </>
+                  <div className="flex flex-col gap-2">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleEmitirNfePdv(pdvReciboDados)}
+                        disabled={isFiscalLoading || salvandoNfeAjuste}
+                        className="flex-1 bg-[#6A0DAD] hover:bg-[#500885] disabled:bg-[#111111] disabled:text-gray-650 text-white font-bold py-2.5 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-[#6A0DAD]/20 cursor-pointer"
+                      >
+                        {isFiscalLoading ? (
+                          <>
+                            <Loader2 size={14} className="animate-spin" /> Emitindo Nota Fiscal no SEFAZ...
+                          </>
+                        ) : (
+                          <>
+                            <FileText size={14} /> Emitir Nota Fiscal (NF-e)
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (nfeAjusteNumeracaoAberto) {
+                            setNfeAjusteNumeracaoAberto(false);
+                          } else {
+                            abrirAjusteNumeracaoNfe(pdvReciboDados);
+                          }
+                        }}
+                        disabled={isFiscalLoading || salvandoNfeAjuste}
+                        className="px-3 py-2.5 rounded-xl text-[11px] font-bold bg-[#141418] hover:bg-[#1e1e26] border border-border/80 text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0"
+                        title="Ajustar Série ou Próximo Número da NF-e para esta filial"
+                      >
+                        Ajustar Série / Nº
+                      </button>
+                    </div>
+
+                    {nfeAjusteNumeracaoAberto && (
+                      <div className="bg-[#121218] border border-purple-500/30 rounded-xl p-3 flex flex-col gap-2 text-left">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-purple-300">Ajuste Rápido de Numeração NF-e</span>
+                          <button
+                            type="button"
+                            onClick={() => setNfeAjusteNumeracaoAberto(false)}
+                            className="text-[11px] text-text-muted hover:text-text-main cursor-pointer"
+                          >
+                            Fechar
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="flex flex-col gap-1 text-[10px] font-bold text-text-muted uppercase">
+                            Série
+                            <input
+                              type="number"
+                              min={1}
+                              value={nfeSerieAjuste}
+                              onChange={(e) => setNfeSerieAjuste(e.target.value)}
+                              className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-text-main focus:outline-none focus:border-purple-500"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-[10px] font-bold text-text-muted uppercase">
+                            Próximo Nº
+                            <input
+                              type="number"
+                              min={1}
+                              value={nfeNumeroAjuste}
+                              onChange={(e) => setNfeNumeroAjuste(e.target.value)}
+                              className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-text-main focus:outline-none focus:border-purple-500"
+                            />
+                          </label>
+                        </div>
+                        <div className="flex gap-2 justify-end pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleSalvarAjusteNumeracaoNfe(false)}
+                            disabled={salvandoNfeAjuste || isFiscalLoading}
+                            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#1b1b24] hover:bg-[#252532] border border-border text-text-main cursor-pointer disabled:opacity-50"
+                          >
+                            {salvandoNfeAjuste ? 'Salvando...' : 'Salvar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSalvarAjusteNumeracaoNfe(true)}
+                            disabled={salvandoNfeAjuste || isFiscalLoading}
+                            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#6A0DAD] hover:bg-[#500885] text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {salvandoNfeAjuste || isFiscalLoading ? 'Processando...' : 'Salvar e Emitir'}
+                          </button>
+                        </div>
+                      </div>
                     )}
-                  </button>
+                  </div>
                 ) : null}
 
                 <div className="flex flex-wrap gap-2 w-full pt-1">

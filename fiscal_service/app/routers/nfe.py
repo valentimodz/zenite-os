@@ -30,13 +30,17 @@ def verificar_autenticacao(
     return True
 
 @router.post("/emitir", response_model=NfeResponse)
-async def emitir_nfe(request: EmitirNfeRequest, auth: bool = Depends(verificar_autenticacao)):
+async def emitir_nfe(
+    request: EmitirNfeRequest,
+    auth: bool = Depends(verificar_autenticacao),
+    x_supabase_auth: str = Header(None, alias="X-Supabase-Auth"),
+):
     """
     Endpoint principal para emissão direta de NF-e modelo 55 para SEFAZ-PA.
     Recebe os dados da venda, cliente, itens e credenciais do certificado A1.
     """
     try:
-        resultado = processar_emissao_nfe_pa(request)
+        resultado = processar_emissao_nfe_pa(request, supabase_user_token=x_supabase_auth)
         return resultado
     except Exception as e:
         logger.error(f"Erro inesperado no endpoint de emissão: {str(e)}")

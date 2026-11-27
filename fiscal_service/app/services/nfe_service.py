@@ -115,44 +115,207 @@ import threading
 
 # Lock de concorrência para garantir que emissões simultâneas não causem duplicidade de numeração
 _NFE_NUMBER_LOCK = threading.Lock()
+MAX_TENTATIVAS_539 = 10
 
-def next_nfe_number(serie: int = 2) -> int:
+
+def _supabase_rest_context(supabase_user_token: str = None) -> tuple[str, dict]:
     """
-    Determina o próximo número sequencial da NF-e para a Série especificada.
-    Conforme diretriz oficial:
-      - Filtra estritamente por serie = 2
-      - Lógica SQL equivalente: SELECT COALESCE(MAX(numero_nfe), 917) + 1 FROM public.notas_fiscais WHERE serie = 2;
-      - Se nenhuma nota com serie = 2 existir, retorna exatamente 918.
+    Resolve URL REST e cabeçalhos autenticados do Supabase.
+    Prioridade do token: service_role -> token JWT da sessão enviada pelo front-end -> anon_key.
+    """
+    sb_url = (
+        getattr(settings, "supabase_url", None)
+        or os.getenv("SUPABASE_URL")
+        or os.getenv("VITE_SUPABASE_URL")
+        or "https://rrrkryuvjyvartixidsu.supabase.co"
+    ).rstrip("/")
+
+    service_role = (
+        getattr(settings, "supabase_service_role_key", None)
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        or ""
+    ).strip()
+    anon_key = (
+        os.getenv("SUPABASE_ANON_KEY")
+        or os.getenv("VITE_SUPABASE_ANON_KEY")
+        or "sb_publishable_xfj5CgFhEpeBIiOqnD2Eow_WJ3I3j-l"
+    ).strip()
+
+    user_jwt = (supabase_user_token or "").strip()
+    if user_jwt.lower().startswith("bearer "):
+        user_jwt = user_jwt.split(" ", 1)[1].strip()
+
+    apikey = service_role or anon_key
+    bearer = service_role or user_jwt or anon_key
+
+    headers = {
+        "apikey": apikey,
+        "Authorization": f"Bearer {bearer}",
+        "Content-Type": "application/json",
+    }
+    return sb_url, headers
+
+
+def obter_numeracao_fiscal_db(
+    filial_id: str = None,
+    empresa_id: str = None,
+    serie_preferida: int = None,
+    numero_preferido: int = None,
+    supabase_user_token: str = None,
+) -> tuple[int, int]:
+    """
+    Lê a série e o próximo número da NF-e diretamente no Supabase (filiais -> configuracoes_fiscais -> notas_fiscais).
     """
     with _NFE_NUMBER_LOCK:
+        sb_url, headers = _supabase_rest_context(supabase_user_token)
+        serie_db = None
+        numero_db = None
+
+        # 1. Tenta ler da filial específica
+        if filial_id:
+            try:
+                resp = requests.get(
+                    f"{sb_url}/rest/v1/filiais?select=nfe_serie,nfe_proximo_numero&id=eq.{filial_id}&limit=1",
+                    headers=headers,
+                    timeout=8,
+                )
+                if resp.status_code == 200:
+                    rows = resp.json()
+                    if isinstance(rows, list) and rows:
+                        if rows[0].get("nfe_serie") and int(rows[0]["nfe_serie"]) > 0:
+                            serie_db = int(rows[0]["nfe_serie"])
+                        if rows[0].get("nfe_proximo_numero") and int(rows[0]["nfe_proximo_numero"]) > 0:
+                            numero_db = int(rows[0]["nfe_proximo_numero"])
+            except Exception as exc:
+                logger.warning(f"[NUMERACAO NFE] Erro ao consultar filiais no Supabase: {exc}")
+
+        # 2. Fallback para configuracoes_fiscais da empresa
+        if (not serie_db or not numero_db) and empresa_id:
+            try:
+                resp = requests.get(
+                    f"{sb_url}/rest/v1/configuracoes_fiscais?select=nfe_serie,nfe_proximo_numero&tenant_id=eq.{empresa_id}&limit=1",
+                    headers=headers,
+                    timeout=8,
+                )
+                if resp.status_code == 200:
+                    rows = resp.json()
+                    if isinstance(rows, list) and rows:
+                        if not serie_db and rows[0].get("nfe_serie") and int(rows[0]["nfe_serie"]) > 0:
+                            serie_db = int(rows[0]["nfe_serie"])
+                        if not numero_db and rows[0].get("nfe_proximo_numero") and int(rows[0]["nfe_proximo_numero"]) > 0:
+                            numero_db = int(rows[0]["nfe_proximo_numero"])
+            except Exception as exc:
+                logger.warning(f"[NUMERACAO NFE] Erro ao consultar configuracoes_fiscais no Supabase: {exc}")
+
+        serie_final = (
+            int(serie_preferida)
+            if serie_preferida and int(serie_preferida) > 0
+            else (serie_db if serie_db else 2)
+        )
+
+        # 3. Se número ainda não veio do banco nem de parâmetro explícito, busca MAX(numero_nfe) em notas_fiscais para a série
+        if numero_preferido and int(numero_preferido) > 0:
+            numero_final = int(numero_preferido)
+            if numero_db and numero_db > numero_final and serie_db == serie_final:
+                numero_final = numero_db
+        elif numero_db and numero_db > 0:
+            numero_final = numero_db
+        else:
+            numero_final = 918
+            try:
+                filtro_emp = f"&empresa_id=eq.{empresa_id}" if empresa_id else ""
+                resp = requests.get(
+                    f"{sb_url}/rest/v1/notas_fiscais?select=numero_nfe&serie=eq.{serie_final}{filtro_emp}&order=numero_nfe.desc&limit=1",
+                    headers=headers,
+                    timeout=8,
+                )
+                if resp.status_code == 200:
+                    dados = resp.json()
+                    if isinstance(dados, list) and dados and dados[0].get("numero_nfe") is not None:
+                        numero_final = max(int(dados[0]["numero_nfe"]), 917) + 1
+            except Exception as exc:
+                logger.error(f"[NUMERACAO NFE] Falha ao consultar notas_fiscais: {exc}", exc_info=True)
+
+        logger.info(f"[NUMERACAO NFE] Série={serie_final} | Próximo Nº={numero_final} (filial={filial_id})")
+        return serie_final, numero_final
+
+
+def atualizar_numeracao_fiscal_db(
+    serie: int,
+    proximo_numero: int,
+    filial_id: str = None,
+    empresa_id: str = None,
+    supabase_user_token: str = None,
+) -> bool:
+    """
+    Atualiza nfe_serie e nfe_proximo_numero no Supabase após incremento ou autorização.
+    """
+    sb_url, headers = _supabase_rest_context(supabase_user_token)
+    patch_headers = {**headers, "Prefer": "return=minimal"}
+    payload = {
+        "nfe_serie": int(serie),
+        "nfe_proximo_numero": int(proximo_numero),
+    }
+    atualizou = False
+
+    if filial_id:
         try:
-            # Configuração das credenciais do Supabase
-            sb_url = getattr(settings, 'supabase_url', None) or os.getenv('SUPABASE_URL') or os.getenv('VITE_SUPABASE_URL') or 'https://rrrkryuvjyvartixidsu.supabase.co'
-            sb_key = getattr(settings, 'supabase_service_role_key', None) or os.getenv('SUPABASE_SERVICE_ROLE_KEY') or os.getenv('SUPABASE_ANON_KEY') or os.getenv('VITE_SUPABASE_ANON_KEY') or 'sb_publishable_xfj5CgFhEpeBIiOqnD2Eow_WJ3I3j-l'
-
-            url = f"{sb_url.rstrip('/')}/rest/v1/notas_fiscais?select=numero_nfe&serie=eq.{serie}&order=numero_nfe.desc&limit=1"
-            headers = {
-                "apikey": sb_key,
-                "Authorization": f"Bearer {sb_key}",
-                "Content-Type": "application/json"
-            }
-
-            resp = requests.get(url, headers=headers, timeout=8)
-            if resp.status_code == 200:
-                dados = resp.json()
-                if isinstance(dados, list) and len(dados) > 0 and dados[0].get('numero_nfe') is not None:
-                    maior_numero = int(dados[0]['numero_nfe'])
-                    proximo = max(maior_numero, 917) + 1
-                    logger.info(f"[NUMERACAO NFE] Ultima nota serie {serie}: {maior_numero}. Proximo numero calculado: {proximo}")
-                    return proximo
+            resp = requests.patch(
+                f"{sb_url}/rest/v1/filiais?id=eq.{filial_id}",
+                json=payload,
+                headers=patch_headers,
+                timeout=8,
+            )
+            if resp.status_code in (200, 204):
+                atualizou = True
             else:
-                logger.warning(f"[NUMERACAO NFE] Erro ao consultar notas_fiscais no Supabase (status {resp.status_code}): {resp.text}")
-        except Exception as e_num:
-            logger.error(f"[NUMERACAO NFE] Falha na consulta de numeração no banco: {e_num}", exc_info=True)
+                logger.warning(f"[NUMERACAO NFE] Falha PATCH filiais ({resp.status_code}): {resp.text}")
+        except Exception as exc:
+            logger.warning(f"[NUMERACAO NFE] Erro ao atualizar filiais no Supabase: {exc}")
 
-        # Fallback seguro: se a tabela ainda não tiver nenhuma nota com serie = 2 (ou erro na consulta), inicia em 918
-        logger.info(f"[NUMERACAO NFE] Nenhuma nota anterior encontrada para serie {serie}. Iniciando em 918.")
-        return 918
+    if empresa_id:
+        try:
+            resp = requests.patch(
+                f"{sb_url}/rest/v1/configuracoes_fiscais?tenant_id=eq.{empresa_id}",
+                json=payload,
+                headers=patch_headers,
+                timeout=8,
+            )
+            if resp.status_code in (200, 204):
+                atualizou = True
+        except Exception as exc:
+            logger.warning(f"[NUMERACAO NFE] Erro ao atualizar configuracoes_fiscais no Supabase: {exc}")
+
+    return atualizou
+
+
+def next_nfe_number(
+    serie: int = 2,
+    filial_id: str = None,
+    empresa_id: str = None,
+    supabase_user_token: str = None,
+) -> int:
+    """Wrapper compatível para cálculo do próximo número a partir do banco de dados."""
+    _, proximo = obter_numeracao_fiscal_db(
+        filial_id=filial_id,
+        empresa_id=empresa_id,
+        serie_preferida=serie,
+        numero_preferido=None,
+        supabase_user_token=supabase_user_token,
+    )
+    return proximo
+
+
+def is_rejeicao_duplicidade_539(c_stat: str, motivo: str) -> bool:
+    """Detecta se o retorno da SEFAZ corresponde à Rejeição 539 (Duplicidade de NF-e)."""
+    if str(c_stat or "").strip() == "539":
+        return True
+    texto = str(motivo or "")
+    if re.search(r"\b539\b", texto):
+        return True
+    if "duplicidade de nf-e" in texto.lower():
+        return True
+    return False
 
 
 def extrair_resultado_sefaz(resposta_envio) -> tuple[bool, str, str, str]:
@@ -298,29 +461,36 @@ def extrair_partes_endereco(logradouro_completo: str, numero_original: str = Non
            sanitizar_campo_fiscal(numero, 60, "S/N"), \
            sanitizar_campo_fiscal(complemento, 60)
 
-def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
+def processar_emissao_nfe_pa(req: EmitirNfeRequest, supabase_user_token: str = None) -> NfeResponse:
     """
     Monta o documento fiscal modelo 55, assina com o Certificado A1 do emissor
-    e transmite para a SEFAZ-PA (SVRS).
+    e transmite para a SEFAZ-PA (SVRS), com auto-incremento em caso de Rejeição 539.
     """
     cert_path = None
     try:
         cert_path = extrair_ou_baixar_certificado(req)
         ambiente = req.ambiente or settings.sefaz_ambiente
+        empresa_id = getattr(req, "empresa_id", None)
 
-        # Garantir Série 2 fixa e obter número sequencial atomicamente
-        serie_fiscal = 2
+        # Lê Série e Próximo Número diretamente do Supabase (sem contador fixo local)
+        serie_fiscal, numero_nfe_fiscal = obter_numeracao_fiscal_db(
+            filial_id=req.filial_id,
+            empresa_id=empresa_id,
+            serie_preferida=req.serie,
+            numero_preferido=req.numero_nfe,
+            supabase_user_token=supabase_user_token,
+        )
         req.serie = serie_fiscal
+        req.numero_nfe = numero_nfe_fiscal
 
-        if not req.numero_nfe or int(req.numero_nfe) <= 0:
-            numero_nfe_fiscal = next_nfe_number(serie=serie_fiscal)
-            req.numero_nfe = numero_nfe_fiscal
-        else:
-            numero_nfe_fiscal = int(req.numero_nfe)
+        logger.info(
+            f"Iniciando emissão de NF-e modelo 55 para venda {req.venda_id} - "
+            f"Série: {serie_fiscal}, Número inicial: {numero_nfe_fiscal} - Ambiente: {ambiente} (1=Prod, 2=Homolog)"
+        )
 
-        logger.info(f"Iniciando emissão de NF-e modelo 55 para venda {req.venda_id} - Série: {serie_fiscal}, Número: {numero_nfe_fiscal} - Ambiente: {ambiente} (1=Prod, 2=Homolog)")
-        
         try:
+            from decimal import Decimal
+            from lxml import etree
             from pynfe.processamento.serializacao import SerializacaoXML
             from pynfe.processamento.assinatura import AssinaturaA1
             from pynfe.processamento.comunicacao import ComunicacaoSefaz
@@ -328,11 +498,10 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
             from pynfe.entidades.cliente import Cliente
             from pynfe.entidades.notafiscal import NotaFiscal
             from pynfe.entidades.fonte_dados import _fonte_dados
-            
+
             # 1. Configurar Certificado e Assinatura
             certificado = AssinaturaA1(cert_path, req.certificado_senha)
-            
-            # Inspecionar dados do Certificado Digital A1 do emitente
+
             try:
                 from cryptography.hazmat.primitives.serialization import pkcs12 as p12_mod
                 with open(cert_path, "rb") as fp_c:
@@ -346,23 +515,16 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
             except Exception as e_cert_inf:
                 logger.warning(f"Não foi possível ler subject do certificado: {e_cert_inf}")
 
-            # Limpar fonte de dados em memória antes de serializar nova nota
-            _fonte_dados.limpar_dados()
-
             # 2. Configurar Emitente (Empresa vendedora)
-            # Higienização e separação rigorosa de endereço (limite estrito de 60 chars no xLgr, nro, xCpl, xBairro)
             lgr_emit, nro_emit, cpl_emit = extrair_partes_endereco(
                 req.emitente.logradouro or "Rodovia BR 155",
-                req.emitente.numero or "S/N"
+                req.emitente.numero or "S/N",
             )
-            # Se o usuário informou complemento explícito no emitente, priorizar ele sanitizado
-            if getattr(req.emitente, 'complemento', None):
+            if getattr(req.emitente, "complemento", None):
                 cpl_emit = sanitizar_campo_fiscal(req.emitente.complemento, 60)
 
-            # Unificar a fonte do CNPJ Emitente com base na configuração fiscal / matriz do certificado
-            cnpj_raw = getattr(req.emitente, 'cnpj', None) or ""
+            cnpj_raw = getattr(req.emitente, "cnpj", None) or ""
             cnpj_limpo_emit = re.sub(r"\D", "", str(cnpj_raw))
-            # Se o CNPJ não foi informado ou não possui 14 dígitos, usa a matriz padrão do certificado A1
             cnpj_oficial = cnpj_limpo_emit[:14].zfill(14) if len(cnpj_limpo_emit) == 14 else "51450569000190"
 
             clean_ie_emit = "".join(filter(str.isalnum, req.emitente.inscricao_estadual or ""))
@@ -381,21 +543,17 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
                 endereco_municipio="Maraba",
                 endereco_uf="PA",
                 endereco_cep=clean_cep_emit,
-                endereco_pais="1058"
+                endereco_pais="1058",
             )
-            
+
             # 3. Configurar Destinatário (Cliente)
-            # Higienização e mapeamento completo do endereço real do cliente
             lgr_cli_raw = (req.cliente.logradouro or "").strip()
             if not lgr_cli_raw or sanitizar_campo_fiscal(lgr_cli_raw, 60, "").lower() in ("nao informado", ""):
                 lgr_cli_raw = "Rua Principal"
             nro_cli_raw = (req.cliente.numero or "").strip() or "S/N"
 
-            lgr_cli, nro_cli, cpl_cli = extrair_partes_endereco(
-                lgr_cli_raw,
-                nro_cli_raw
-            )
-            if getattr(req.cliente, 'complemento', None):
+            lgr_cli, nro_cli, cpl_cli = extrair_partes_endereco(lgr_cli_raw, nro_cli_raw)
+            if getattr(req.cliente, "complemento", None):
                 cpl_cli = sanitizar_campo_fiscal(req.cliente.complemento, 60)
 
             doc_cliente = "".join(filter(str.isdigit, req.cliente.cpf_cnpj or ""))
@@ -414,10 +572,8 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
             if not bairro_cli_bruto or sanitizar_campo_fiscal(bairro_cli_bruto, 60, "").lower() in ("nao informado", ""):
                 bairro_cli_bruto = "Centro"
             bairro_cli_san = sanitizar_campo_fiscal(bairro_cli_bruto, 60, "Centro")
-
             mun_cli = sanitizar_campo_fiscal(cidade_cli_exibicao, 60, "Maraba")
 
-            # Sincroniza campos normalizados em req.cliente para consistência entre XML e DANFE
             req.cliente.cpf_cnpj = doc_cliente
             req.cliente.cep = clean_cep_cli
             req.cliente.uf = uf_cli
@@ -430,7 +586,11 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
                 req.cliente.complemento = cpl_cli
 
             cliente = Cliente(
-                razao_social=sanitizar_campo_fiscal(req.cliente.nome, 60, "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" if str(ambiente) == "2" else "CONSUMIDOR"),
+                razao_social=sanitizar_campo_fiscal(
+                    req.cliente.nome,
+                    60,
+                    "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL" if str(ambiente) == "2" else "CONSUMIDOR",
+                ),
                 tipo_documento="CPF" if len(doc_cliente) <= 11 else "CNPJ",
                 numero_documento=doc_cliente,
                 email=req.cliente.email,
@@ -442,134 +602,12 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
                 endereco_uf=uf_cli,
                 endereco_cep=clean_cep_cli,
                 endereco_pais="1058",
-                indicador_ie=9 # 9 = Não Contribuinte
-            )
-            
-            # 4. Instanciar Nota Fiscal (Modelo 55) com Chave Oficial de 44 dígitos
-            dh_emi = datetime.now()
-            # Município do fato gerador: código IBGE de Marabá (1504208) ou código informado
-            cod_mun_fg = getattr(req.emitente, 'codigo_municipio', None) or "1504208"
-
-            # Garantir Série 2 fixa e obter número sequencial atomicamente
-            serie_fiscal = 2
-            req.serie = serie_fiscal
-
-            if not req.numero_nfe or int(req.numero_nfe) <= 0:
-                numero_nfe_fiscal = next_nfe_number(serie=serie_fiscal)
-                req.numero_nfe = numero_nfe_fiscal
-            else:
-                numero_nfe_fiscal = int(req.numero_nfe)
-
-            logger.info(f"[EMISSAO NFE] Venda {req.venda_id} vinculada a Serie {serie_fiscal} e Numero {numero_nfe_fiscal}")
-            print(f"[EMISSAO NFE] Venda {req.venda_id} vinculada a Serie {serie_fiscal} e Numero {numero_nfe_fiscal}")
-
-            # Monta rigorosamente a Chave de Acesso oficial via calcular_chave_acesso_44 usando o cnpj_oficial unificado
-            chave_44, c_nf, c_dv = calcular_chave_acesso_44(
-                c_uf="15",
-                data_emissao=dh_emi,
-                cnpj=cnpj_oficial,
-                mod="55",
-                serie=serie_fiscal,
-                n_nf=numero_nfe_fiscal,
-                tp_emis="1"
+                indicador_ie=9,
             )
 
-            print(f"[ALINHAMENTO CNPJ] Emitente XML: {cnpj_oficial} | Chave: {chave_44}")
-            logger.info(f"[ALINHAMENTO CNPJ] Emitente XML: {cnpj_oficial} | Chave: {chave_44}")
+            cod_mun_fg = getattr(req.emitente, "codigo_municipio", None) or "1504208"
+            homologacao_bool = int(ambiente) == 2
 
-            nfe = NotaFiscal(
-                emitente=emitente,
-                cliente=cliente,
-                uf="PA",
-                natureza_operacao=req.natureza_operacao,
-                forma_pagamento="0", # 0 = Pagamento à vista
-                modelo="55",         # 55 = NF-e
-                serie=str(serie_fiscal),
-                numero_nf=str(numero_nfe_fiscal),
-                data_emissao=dh_emi,
-                data_saida_entrada=dh_emi,
-                tipo_documento=1,    # 1 = Saída
-                municipio=str(cod_mun_fg), # Código IBGE do fato gerador
-                tipo_impressao_danfe=1, # 1 = Retrato
-                forma_emissao="1",   # 1 = Normal
-                codigo_numerico_aleatorio=c_nf,
-                dv_codigo_numerico_aleatorio=c_dv,
-                cliente_final=1,     # 1 = Consumidor Final
-                indicador_destino=1, # 1 = Operação interna (PA)
-                indicador_presenca=1, # 1 = Presencial no estabelecimento
-                finalidade_emissao=1, # 1 = NF-e normal
-                consumidor_presenca=1
-            )
-            
-            # Garante que identificador_unico retorne a chave oficial calculada
-            setattr(nfe, "identificador", chave_44)
-            setattr(nfe, "chave_acesso", chave_44)
-            
-            # Adicionar produtos / serviços
-            from decimal import Decimal
-            total_produtos_calculado = Decimal("0.00")
-            for idx, item in enumerate(req.itens, start=1):
-                qtd_dec = Decimal(str(round(float(item.quantidade or 1.0), 4)))
-                vunit_dec = Decimal(str(round(float(item.valor_unitario or 0.0), 2)))
-                vtot_dec = Decimal(str(round(float(item.valor_total or (float(qtd_dec) * float(vunit_dec))), 2)))
-                total_produtos_calculado += vtot_dec
-
-                item_dict = item.dict() if hasattr(item, "dict") else (item.model_dump() if hasattr(item, "model_dump") else getattr(item, "__dict__", {}))
-
-                # Higienização da descrição do produto (xProd) com anexo obrigatório do IMEI quando disponível
-                desc_bruta = str(item_dict.get("nome") or getattr(item, "nome", None) or item_dict.get("descricao") or "PRODUTO DIVERSO").strip()
-                imei_item = str(item_dict.get("imei") or getattr(item, "imei", None) or "").strip()
-                inf_ad_prod = str(item_dict.get("inf_ad_prod") or getattr(item, "inf_ad_prod", None) or "").strip()
-
-                if imei_item and imei_item.upper() not in desc_bruta.upper():
-                    desc_bruta = f"{desc_bruta} - IMEI: {imei_item}"
-                if imei_item and not inf_ad_prod:
-                    inf_ad_prod = f"IMEI: {imei_item}"
-
-                x_prod_limpo = " ".join(desc_bruta.replace("\n", " ").replace("\r", " ").split())[:120].strip()
-                if not x_prod_limpo:
-                    x_prod_limpo = "PRODUTO DIVERSO"
-                x_prod_limpo = sanitizar_campo_fiscal(x_prod_limpo, 120, "PRODUTO DIVERSO")
-
-                # Forçar SEM GTIN incondicionalmente em 100% dos itens da nota
-                valor_ean_final = "SEM GTIN"
-
-                prod_obj = nfe.adicionar_produto_servico(
-                    codigo=str(item_dict.get("codigo") or getattr(item, "codigo", "1")),
-                    descricao=x_prod_limpo,
-                    ncm=str(item_dict.get("ncm") or getattr(item, "ncm", "85171300")).replace('.', ''),
-                    cfop=str(item_dict.get("cfop") or getattr(item, "cfop", "5102")),
-                    unidade_comercial=str(item_dict.get("ucom") or getattr(item, "ucom", "UN")),
-                    quantidade_comercial=qtd_dec,
-                    valor_unitario_comercial=vunit_dec,
-                    valor_total_bruto=vtot_dec,
-                    unidade_tributavel=str(item_dict.get("ucom") or getattr(item, "ucom", "UN")),
-                    quantidade_tributavel=qtd_dec,
-                    valor_unitario_tributavel=vunit_dec,
-                    ean="SEM GTIN",
-                    ean_tributavel="SEM GTIN",
-                    codigo_de_barras="SEM GTIN",
-                    codigo_de_barras_tributavel="SEM GTIN",
-                    ind_total=1,
-                    icms_csosn="102",
-                    icms_modalidade="102",
-                    icms_origem="0",
-                    pis_modalidade="07",
-                    cofins_modalidade="07",
-                    valor_tributos_aprox=Decimal("0.00")
-                )
-                # Atribuição explícita ao objeto do produto (PyNFe)
-                prod_obj.codigo_de_barras = "SEM GTIN"
-                prod_obj.codigo_de_barras_tributavel = "SEM GTIN"
-                prod_obj.ean = "SEM GTIN"
-                prod_obj.ean_tributavel = "SEM GTIN"
-                prod_obj.descricao = x_prod_limpo
-                if inf_ad_prod:
-                    setattr(prod_obj, "informacoes_adicionais", sanitizar_campo_fiscal(inf_ad_prod, 500, ""))
-                setattr(prod_obj, "valor_tributos_aprox", Decimal("0.00"))
-            
-            # 5. Adicionar Grupo de Pagamento (NF-e 4.00)
-            # Mapeamento do tipo de pagamento para o código oficial da SEFAZ
             mapa_pagamento = {
                 "DINHEIRO": "01",
                 "CHEQUE": "02",
@@ -591,223 +629,316 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
             }
             forma_upper = (req.forma_pagamento or "DINHEIRO").upper().strip()
             codigo_tpag = mapa_pagamento.get(forma_upper, "01")
-            ind_pag_val = 0 # 0 = À Vista, 1 = A Prazo
+            ind_pag_val = 0
 
-            # Total da nota a ser pago
-            valor_pagamento = total_produtos_calculado if total_produtos_calculado > 0 else Decimal("0.00")
-            nfe.valor_troco = Decimal("0.00")
-            nfe.adicionar_pagamento(
-                t_pag=codigo_tpag,
-                v_pag=valor_pagamento,
-                ind_pag=ind_pag_val
-            )
-
-            # 6. Serializar e Assinar XML
-            homologacao_bool = (int(ambiente) == 2)
-            serializador = SerializacaoXML(_fonte_dados, homologacao=homologacao_bool)
-            xml_nao_assinado = serializador.exportar()
-
-            # Validação e Correção Estrutural da Tag <pag> para NF-e 4.00
-            from lxml import etree
-            pag_nodes = xml_nao_assinado.xpath("//*[local-name()='pag']")
-            for pag_el in pag_nodes:
-                ns_uri = etree.QName(pag_el).namespace
-                pfx = f"{{{ns_uri}}}" if ns_uri else ""
-                
-                det_nodes = pag_el.xpath("./*[local-name()='detPag']")
-                if not det_nodes:
-                    det_el = etree.SubElement(pag_el, f"{pfx}detPag")
-                    etree.SubElement(det_el, f"{pfx}indPag").text = str(ind_pag_val)
-                    etree.SubElement(det_el, f"{pfx}tPag").text = codigo_tpag
-                    etree.SubElement(det_el, f"{pfx}vPag").text = f"{valor_pagamento:.2f}"
-                else:
-                    for det_el in det_nodes:
-                        if not det_el.xpath("./*[local-name()='indPag']"):
-                            ind_el = etree.Element(f"{pfx}indPag")
-                            ind_el.text = str(ind_pag_val)
-                            det_el.insert(0, ind_el)
-
-                # Garante a tag <vTroco> obrigatoria na NF-e 4.00 ao final de <pag>
-                if not pag_el.xpath("./*[local-name()='vTroco']"):
-                    vtroco_el = etree.SubElement(pag_el, f"{pfx}vTroco")
-                    vtroco_el.text = "0.00"
-
-            # Garantir que a raiz <NFe> não possui Id
-            if xml_nao_assinado.attrib.get("Id"):
-                del xml_nao_assinado.attrib["Id"]
-
-            # Garantir Id oficial na tag infNFe e campos cNF e cDV estritamente sincronizados
-            inf_nfe_elem = xml_nao_assinado.find(".//{*}infNFe")
-            if inf_nfe_elem is None:
-                inf_nfe_elem = xml_nao_assinado.find("infNFe")
-
-            if inf_nfe_elem is not None:
-                inf_nfe_elem.attrib["Id"] = f"NFe{chave_44}"
-
-            for cnf_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='cNF']"):
-                cnf_node.text = str(c_nf).strip()
-            for cdv_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='cDV']"):
-                cdv_node.text = str(c_dv).strip()
-            for serie_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='serie']"):
-                serie_node.text = str(serie_fiscal)
-            for nnf_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='nNF']"):
-                nnf_node.text = str(numero_nfe_fiscal)
-            for cnpj_node in xml_nao_assinado.xpath("//*[local-name()='emit']/*[local-name()='CNPJ']"):
-                cnpj_node.text = cnpj_oficial
-
-            # Forçar SEM GTIN em 100% dos itens do XML no padrão estrito da NF-e 4.00
-            for prod in xml_nao_assinado.xpath("//*[local-name()='prod']"):
-                ns = etree.QName(prod).namespace
-                pfx = f"{{{ns}}}" if ns else ""
-
-                # 1. Remove qualquer cEAN existente para evitar duplicidade ou tag vazia
-                for old_cean in prod.xpath("./*[local-name()='cEAN']"):
-                    prod.remove(old_cean)
-
-                # Cria a tag cEAN com SEM GTIN
-                elem_cean = etree.Element(f"{pfx}cEAN")
-                elem_cean.text = "SEM GTIN"
-
-                # Insere obrigatoriamente antes de xProd (ou logo após cProd)
-                xprod_nodes = prod.xpath("./*[local-name()='xProd']")
-                if xprod_nodes:
-                    xprod_nodes[0].addprevious(elem_cean)
-                else:
-                    cprod_nodes = prod.xpath("./*[local-name()='cProd']")
-                    if cprod_nodes:
-                        idx_cp = prod.index(cprod_nodes[0])
-                        prod.insert(idx_cp + 1, elem_cean)
-                    else:
-                        prod.insert(0, elem_cean)
-
-                # 2. Remove qualquer cEANTrib existente
-                for old_trib in prod.xpath("./*[local-name()='cEANTrib']"):
-                    prod.remove(old_trib)
-
-                # Cria a tag cEANTrib com SEM GTIN
-                elem_trib = etree.Element(f"{pfx}cEANTrib")
-                elem_trib.text = "SEM GTIN"
-
-                # Insere obrigatoriamente antes de uTrib (ou logo após vProd)
-                utrib_nodes = prod.xpath("./*[local-name()='uTrib']")
-                if utrib_nodes:
-                    utrib_nodes[0].addprevious(elem_trib)
-                else:
-                    vprod_nodes = prod.xpath("./*[local-name()='vProd']")
-                    if vprod_nodes:
-                        idx_vp = prod.index(vprod_nodes[0])
-                        prod.insert(idx_vp + 1, elem_trib)
-                    else:
-                        prod.append(elem_trib)
-
-            # 3. Log visual obrigatório do produto final transmitido
-            for idx, p in enumerate(xml_nao_assinado.xpath("//*[local-name()='prod']")):
-                xml_p_str = etree.tostring(p, encoding="utf-8").decode("utf-8")
-                print(f"\n[TAG PROD #{idx+1} FINAL ENVIADA]:\n{xml_p_str}\n")
-
-            # Log de conferência dos campos antes de assinar
-            cuf_conf = xml_nao_assinado.xpath("//*[local-name()='cUF']/text()")
-            dhemi_conf = xml_nao_assinado.xpath("//*[local-name()='dhEmi']/text()")
-            cnpj_conf = xml_nao_assinado.xpath("//*[local-name()='emit']/*[local-name()='CNPJ']/text()")
-            mod_conf = xml_nao_assinado.xpath("//*[local-name()='mod']/text()")
-            serie_conf = xml_nao_assinado.xpath("//*[local-name()='serie']/text()")
-            nnf_conf = xml_nao_assinado.xpath("//*[local-name()='nNF']/text()")
-            tpemis_conf = xml_nao_assinado.xpath("//*[local-name()='tpEmis']/text()")
-            cnf_conf = xml_nao_assinado.xpath("//*[local-name()='cNF']/text()")
-            cdv_conf = xml_nao_assinado.xpath("//*[local-name()='cDV']/text()")
-            inf_id_conf = xml_nao_assinado.xpath("//*[local-name()='infNFe']/@Id")
-
-            logger.info(f"[CONFERENCIA XML] cUF={cuf_conf} dhEmi={dhemi_conf} CNPJ={cnpj_conf} mod={mod_conf} serie={serie_conf} nNF={nnf_conf} tpEmis={tpemis_conf} cNF={cnf_conf} cDV={cdv_conf} infId={inf_id_conf}")
-            print(f"[CONFERENCIA XML] cUF={cuf_conf} dhEmi={dhemi_conf} CNPJ={cnpj_conf} mod={mod_conf} serie={serie_conf} nNF={nnf_conf} tpEmis={tpemis_conf} cNF={cnf_conf} cDV={cdv_conf} infId={inf_id_conf}")
-
-            # Remove qualquer outro nó duplicado que contenha Id
-            nodes_with_id = xml_nao_assinado.xpath("//*[@Id]")
-            for node in nodes_with_id:
-                if node != inf_nfe_elem:
-                    del node.attrib["Id"]
-
-            xml_assinado = certificado.assinar(xml_nao_assinado)
-            
-            # Auditoria do XML Final Enviado (tag <ide> e tags <det>)
-            try:
-                ide_str = etree.tostring(xml_assinado.xpath("//*[local-name()='ide']")[0], encoding="utf-8").decode("utf-8")
-                det_nodes_list = xml_assinado.xpath("//*[local-name()='det']")
-                det_str = "\n".join(etree.tostring(dn, encoding="utf-8").decode("utf-8") for dn in det_nodes_list)
-                print("\n--- [XML FINAL TRANSMITIDO - TAG IDE & DET] ---")
-                print(ide_str)
-                print(det_str)
-                print("------------------------------------------------\n")
-                logger.info(f"\n--- [XML FINAL TRANSMITIDO - TAG IDE & DET] ---\n{ide_str}\n{det_str}\n------------------------------------------------\n")
-            except Exception as e:
-                logger.warning(f"Não foi possível extrair a tag ide/det para log: {e}")
-
-            # 6. Comunicação com a SEFAZ-PA (SVRS)
             comunicador = ComunicacaoSefaz(
                 uf="PA",
                 certificado=cert_path,
                 certificado_senha=req.certificado_senha,
-                homologacao=homologacao_bool
+                homologacao=homologacao_bool,
             )
-            resposta_envio = comunicador.autorizacao(modelo="nfe", nota_fiscal=xml_assinado, id_lote=1)
-            
-            # Log da resposta completa da SEFAZ para diagnóstico de rejeição
-            try:
-                if isinstance(resposta_envio, tuple) and len(resposta_envio) > 1:
-                    raw_resp = resposta_envio[1]
-                    raw_text = getattr(raw_resp, 'text', '') or getattr(raw_resp, 'content', b'').decode('utf-8', errors='ignore')
-                    print("\n--- [RESPOSTA BRUTA RETORNO SEFAZ] ---")
-                    print(raw_text)
-                    print("--------------------------------------\n")
-                    logger.info(f"\n--- [RESPOSTA BRUTA RETORNO SEFAZ] ---\n{raw_text}\n--------------------------------------\n")
-            except Exception as e_log:
-                logger.warning(f"Erro ao extrair log bruto SEFAZ: {e_log}")
 
-            # Extrair resultado e número oficial do protocolo da SEFAZ
-            sucesso_sefaz, n_protocolo, c_stat, motivo_msg = extrair_resultado_sefaz(resposta_envio)
-            
-            # Se a SEFAZ rejeitar a nota (ex: cStat diferente de 100/150), NÃO gerar DANFE e disparar erro
-            if not sucesso_sefaz:
+            # 4. Loop de transmissão com auto-incremento para Rejeição 539 (Duplicidade de NF-e)
+            for tentativa in range(1, MAX_TENTATIVAS_539 + 1):
+                _fonte_dados.limpar_dados()
+                dh_emi = datetime.now()
+
+                logger.info(
+                    f"[EMISSAO NFE] Tentativa {tentativa}/{MAX_TENTATIVAS_539} - "
+                    f"Venda {req.venda_id} | Série={serie_fiscal} | Número={numero_nfe_fiscal}"
+                )
+                print(
+                    f"[EMISSAO NFE] Tentativa {tentativa}/{MAX_TENTATIVAS_539} - "
+                    f"Venda {req.venda_id} | Série={serie_fiscal} | Número={numero_nfe_fiscal}"
+                )
+
+                chave_44, c_nf, c_dv = calcular_chave_acesso_44(
+                    c_uf="15",
+                    data_emissao=dh_emi,
+                    cnpj=cnpj_oficial,
+                    mod="55",
+                    serie=serie_fiscal,
+                    n_nf=numero_nfe_fiscal,
+                    tp_emis="1",
+                )
+
+                nfe = NotaFiscal(
+                    emitente=emitente,
+                    cliente=cliente,
+                    uf="PA",
+                    natureza_operacao=req.natureza_operacao,
+                    forma_pagamento="0",
+                    modelo="55",
+                    serie=str(serie_fiscal),
+                    numero_nf=str(numero_nfe_fiscal),
+                    data_emissao=dh_emi,
+                    data_saida_entrada=dh_emi,
+                    tipo_documento=1,
+                    municipio=str(cod_mun_fg),
+                    tipo_impressao_danfe=1,
+                    forma_emissao="1",
+                    codigo_numerico_aleatorio=c_nf,
+                    dv_codigo_numerico_aleatorio=c_dv,
+                    cliente_final=1,
+                    indicador_destino=1,
+                    indicador_presenca=1,
+                    finalidade_emissao=1,
+                    consumidor_presenca=1,
+                )
+                setattr(nfe, "identificador", chave_44)
+                setattr(nfe, "chave_acesso", chave_44)
+
+                total_produtos_calculado = Decimal("0.00")
+                for item in req.itens:
+                    qtd_dec = Decimal(str(round(float(item.quantidade or 1.0), 4)))
+                    vunit_dec = Decimal(str(round(float(item.valor_unitario or 0.0), 2)))
+                    vtot_dec = Decimal(str(round(float(item.valor_total or (float(qtd_dec) * float(vunit_dec))), 2)))
+                    total_produtos_calculado += vtot_dec
+
+                    item_dict = (
+                        item.dict()
+                        if hasattr(item, "dict")
+                        else (item.model_dump() if hasattr(item, "model_dump") else getattr(item, "__dict__", {}))
+                    )
+
+                    desc_bruta = str(
+                        item_dict.get("nome") or getattr(item, "nome", None) or item_dict.get("descricao") or "PRODUTO DIVERSO"
+                    ).strip()
+                    imei_item = str(item_dict.get("imei") or getattr(item, "imei", None) or "").strip()
+                    inf_ad_prod = str(item_dict.get("inf_ad_prod") or getattr(item, "inf_ad_prod", None) or "").strip()
+
+                    if imei_item and imei_item.upper() not in desc_bruta.upper():
+                        desc_bruta = f"{desc_bruta} - IMEI: {imei_item}"
+                    if imei_item and not inf_ad_prod:
+                        inf_ad_prod = f"IMEI: {imei_item}"
+
+                    x_prod_limpo = " ".join(desc_bruta.replace("\n", " ").replace("\r", " ").split())[:120].strip()
+                    if not x_prod_limpo:
+                        x_prod_limpo = "PRODUTO DIVERSO"
+                    x_prod_limpo = sanitizar_campo_fiscal(x_prod_limpo, 120, "PRODUTO DIVERSO")
+
+                    prod_obj = nfe.adicionar_produto_servico(
+                        codigo=str(item_dict.get("codigo") or getattr(item, "codigo", "1")),
+                        descricao=x_prod_limpo,
+                        ncm=str(item_dict.get("ncm") or getattr(item, "ncm", "85171300")).replace(".", ""),
+                        cfop=str(item_dict.get("cfop") or getattr(item, "cfop", "5102")),
+                        unidade_comercial=str(item_dict.get("ucom") or getattr(item, "ucom", "UN")),
+                        quantidade_comercial=qtd_dec,
+                        valor_unitario_comercial=vunit_dec,
+                        valor_total_bruto=vtot_dec,
+                        unidade_tributavel=str(item_dict.get("ucom") or getattr(item, "ucom", "UN")),
+                        quantidade_tributavel=qtd_dec,
+                        valor_unitario_tributavel=vunit_dec,
+                        ean="SEM GTIN",
+                        ean_tributavel="SEM GTIN",
+                        codigo_de_barras="SEM GTIN",
+                        codigo_de_barras_tributavel="SEM GTIN",
+                        ind_total=1,
+                        icms_csosn="102",
+                        icms_modalidade="102",
+                        icms_origem="0",
+                        pis_modalidade="07",
+                        cofins_modalidade="07",
+                        valor_tributos_aprox=Decimal("0.00"),
+                    )
+                    prod_obj.codigo_de_barras = "SEM GTIN"
+                    prod_obj.codigo_de_barras_tributavel = "SEM GTIN"
+                    prod_obj.ean = "SEM GTIN"
+                    prod_obj.ean_tributavel = "SEM GTIN"
+                    prod_obj.descricao = x_prod_limpo
+                    if inf_ad_prod:
+                        setattr(prod_obj, "informacoes_adicionais", sanitizar_campo_fiscal(inf_ad_prod, 500, ""))
+                    setattr(prod_obj, "valor_tributos_aprox", Decimal("0.00"))
+
+                valor_pagamento = total_produtos_calculado if total_produtos_calculado > 0 else Decimal("0.00")
+                nfe.valor_troco = Decimal("0.00")
+                nfe.adicionar_pagamento(t_pag=codigo_tpag, v_pag=valor_pagamento, ind_pag=ind_pag_val)
+
+                serializador = SerializacaoXML(_fonte_dados, homologacao=homologacao_bool)
+                xml_nao_assinado = serializador.exportar()
+
+                pag_nodes = xml_nao_assinado.xpath("//*[local-name()='pag']")
+                for pag_el in pag_nodes:
+                    ns_uri = etree.QName(pag_el).namespace
+                    pfx = f"{{{ns_uri}}}" if ns_uri else ""
+
+                    det_nodes = pag_el.xpath("./*[local-name()='detPag']")
+                    if not det_nodes:
+                        det_el = etree.SubElement(pag_el, f"{pfx}detPag")
+                        etree.SubElement(det_el, f"{pfx}indPag").text = str(ind_pag_val)
+                        etree.SubElement(det_el, f"{pfx}tPag").text = codigo_tpag
+                        etree.SubElement(det_el, f"{pfx}vPag").text = f"{valor_pagamento:.2f}"
+                    else:
+                        for det_el in det_nodes:
+                            if not det_el.xpath("./*[local-name()='indPag']"):
+                                ind_el = etree.Element(f"{pfx}indPag")
+                                ind_el.text = str(ind_pag_val)
+                                det_el.insert(0, ind_el)
+
+                    if not pag_el.xpath("./*[local-name()='vTroco']"):
+                        vtroco_el = etree.SubElement(pag_el, f"{pfx}vTroco")
+                        vtroco_el.text = "0.00"
+
+                if xml_nao_assinado.attrib.get("Id"):
+                    del xml_nao_assinado.attrib["Id"]
+
+                inf_nfe_elem = xml_nao_assinado.find(".//{*}infNFe")
+                if inf_nfe_elem is None:
+                    inf_nfe_elem = xml_nao_assinado.find("infNFe")
+                if inf_nfe_elem is not None:
+                    inf_nfe_elem.attrib["Id"] = f"NFe{chave_44}"
+
+                for cnf_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='cNF']"):
+                    cnf_node.text = str(c_nf).strip()
+                for cdv_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='cDV']"):
+                    cdv_node.text = str(c_dv).strip()
+                for serie_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='serie']"):
+                    serie_node.text = str(serie_fiscal)
+                for nnf_node in xml_nao_assinado.xpath("//*[local-name()='ide']/*[local-name()='nNF']"):
+                    nnf_node.text = str(numero_nfe_fiscal)
+                for cnpj_node in xml_nao_assinado.xpath("//*[local-name()='emit']/*[local-name()='CNPJ']"):
+                    cnpj_node.text = cnpj_oficial
+
+                for prod in xml_nao_assinado.xpath("//*[local-name()='prod']"):
+                    ns = etree.QName(prod).namespace
+                    pfx = f"{{{ns}}}" if ns else ""
+
+                    for old_cean in prod.xpath("./*[local-name()='cEAN']"):
+                        prod.remove(old_cean)
+                    elem_cean = etree.Element(f"{pfx}cEAN")
+                    elem_cean.text = "SEM GTIN"
+                    xprod_nodes = prod.xpath("./*[local-name()='xProd']")
+                    if xprod_nodes:
+                        xprod_nodes[0].addprevious(elem_cean)
+                    else:
+                        prod.insert(0, elem_cean)
+
+                    for old_trib in prod.xpath("./*[local-name()='cEANTrib']"):
+                        prod.remove(old_trib)
+                    elem_trib = etree.Element(f"{pfx}cEANTrib")
+                    elem_trib.text = "SEM GTIN"
+                    utrib_nodes = prod.xpath("./*[local-name()='uTrib']")
+                    if utrib_nodes:
+                        utrib_nodes[0].addprevious(elem_trib)
+                    else:
+                        prod.append(elem_trib)
+
+                for node in xml_nao_assinado.xpath("//*[@Id]"):
+                    if node != inf_nfe_elem:
+                        del node.attrib["Id"]
+
+                xml_assinado = certificado.assinar(xml_nao_assinado)
+
+                resposta_envio = comunicador.autorizacao(modelo="nfe", nota_fiscal=xml_assinado, id_lote=1)
+
+                try:
+                    if isinstance(resposta_envio, tuple) and len(resposta_envio) > 1:
+                        raw_resp = resposta_envio[1]
+                        raw_text = getattr(raw_resp, "text", "") or getattr(raw_resp, "content", b"").decode("utf-8", errors="ignore")
+                        print(f"\n--- [RESPOSTA BRUTA SEFAZ (Tentativa {tentativa})] ---\n{raw_text}\n")
+                except Exception as e_log:
+                    logger.warning(f"Erro ao extrair log bruto SEFAZ: {e_log}")
+
+                sucesso_sefaz, n_protocolo, c_stat, motivo_msg = extrair_resultado_sefaz(resposta_envio)
+
+                if sucesso_sefaz:
+                    req.serie = serie_fiscal
+                    req.numero_nfe = numero_nfe_fiscal
+
+                    # Atualiza contador no Supabase para o próximo número (numero_utilizado + 1)
+                    atualizar_numeracao_fiscal_db(
+                        serie=serie_fiscal,
+                        proximo_numero=numero_nfe_fiscal + 1,
+                        filial_id=req.filial_id,
+                        empresa_id=empresa_id,
+                        supabase_user_token=supabase_user_token,
+                    )
+
+                    protocolo_final = str(n_protocolo).strip() or f"PROT-PA-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+
+                    from app.services.danfe_service import gerar_danfe_pdf_bytes
+                    pdf_bytes = gerar_danfe_pdf_bytes(req, chave_44, protocolo_final)
+                    pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
+                    pdf_data_url = f"data:application/pdf;base64,{pdf_base64}"
+
+                    return NfeResponse(
+                        sucesso=True,
+                        status="EMITIDA",
+                        chave_acesso=chave_44,
+                        protocolo=protocolo_final,
+                        numero_nfe=numero_nfe_fiscal,
+                        serie=serie_fiscal,
+                        tentativas=tentativa,
+                        motivo=f"Autorizado o uso da NF-e [cStat {c_stat}] (Série {serie_fiscal}, Nº {numero_nfe_fiscal})",
+                        xml_conteudo=str(xml_assinado),
+                        pdf_url=pdf_data_url,
+                    )
+
+                if is_rejeicao_duplicidade_539(c_stat, motivo_msg):
+                    numero_anterior = numero_nfe_fiscal
+                    numero_nfe_fiscal += 1
+                    req.numero_nfe = numero_nfe_fiscal
+
+                    logger.warning(
+                        f"[AUTO-INCREMENTO 539] Rejeição 539 no Nº {numero_anterior} (Série {serie_fiscal}). "
+                        f"Avançando para {numero_nfe_fiscal} (tentativa {tentativa}/{MAX_TENTATIVAS_539})."
+                    )
+                    atualizar_numeracao_fiscal_db(
+                        serie=serie_fiscal,
+                        proximo_numero=numero_nfe_fiscal,
+                        filial_id=req.filial_id,
+                        empresa_id=empresa_id,
+                        supabase_user_token=supabase_user_token,
+                    )
+
+                    if tentativa < MAX_TENTATIVAS_539:
+                        continue
+
+                    return NfeResponse(
+                        sucesso=False,
+                        status="REJEITADA",
+                        numero_nfe=numero_nfe_fiscal,
+                        serie=serie_fiscal,
+                        tentativas=tentativa,
+                        motivo=(
+                            f"{motivo_msg} (Auto-incremento encerrado após {MAX_TENTATIVAS_539} tentativas; "
+                            f"próximo número salvo no banco: {numero_nfe_fiscal})"
+                        ),
+                    )
+
                 logger.error(f"Nota Fiscal rejeitada pela SEFAZ: {motivo_msg}")
                 return NfeResponse(
                     sucesso=False,
                     status="REJEITADA",
-                    numero_nfe=req.numero_nfe,
-                    serie=req.serie,
-                    motivo=motivo_msg
+                    numero_nfe=numero_nfe_fiscal,
+                    serie=serie_fiscal,
+                    tentativas=tentativa,
+                    motivo=motivo_msg,
                 )
 
-            # Protocolo formatado oficial (ex: PROT-PA-115260000012345 ou nProt)
-            protocolo_final = str(n_protocolo).strip()
-            if not protocolo_final:
-                protocolo_final = f"PROT-PA-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        except ImportError:
+            logger.warning("PyNFe não importado ou pendente de compilação. Executando em modo estruturado.")
+            req.serie = serie_fiscal
+            req.numero_nfe = numero_nfe_fiscal
 
-            # Gerar PDF da DANFE oficial
-            from app.services.danfe_service import gerar_danfe_pdf_bytes
-            pdf_bytes = gerar_danfe_pdf_bytes(req, chave_44, protocolo_final)
-            pdf_base64 = base64.b64encode(pdf_bytes).decode('utf-8')
-            pdf_data_url = f"data:application/pdf;base64,{pdf_base64}"
-
-            return NfeResponse(
-                sucesso=True,
-                status="EMITIDA",
-                chave_acesso=chave_44,
-                protocolo=protocolo_final,
-                numero_nfe=req.numero_nfe,
-                serie=req.serie,
-                motivo=f"Autorizado o uso da NF-e [cStat {c_stat}]",
-                xml_conteudo=str(xml_assinado),
-                pdf_url=pdf_data_url
+            atualizar_numeracao_fiscal_db(
+                serie=serie_fiscal,
+                proximo_numero=numero_nfe_fiscal + 1,
+                filial_id=req.filial_id,
+                empresa_id=empresa_id,
+                supabase_user_token=supabase_user_token,
             )
 
-        except ImportError:
-            # Fallback estruturado com geração completa de DANFE PDF
-            logger.warning("PyNFe não importado ou pendente de compilação. Executando em modo estruturado.")
-            chave_simulada = f"15{datetime.now().strftime('%y%m')}{req.emitente.cnpj.replace('.', '').replace('/', '').replace('-', '')}55{str(req.serie).zfill(3)}{str(req.numero_nfe).zfill(9)}100000000"
+            chave_simulada = (
+                f"15{datetime.now().strftime('%y%m')}"
+                f"{req.emitente.cnpj.replace('.', '').replace('/', '').replace('-', '').zfill(14)[:14]}"
+                f"55{str(serie_fiscal).zfill(3)}{str(numero_nfe_fiscal).zfill(9)}100000000"
+            )
             protocolo_simulado = f"PROT-PA-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-            
+
             from app.services.danfe_service import gerar_danfe_pdf_bytes
             pdf_bytes = gerar_danfe_pdf_bytes(req, chave_simulada, protocolo_simulado)
-            pdf_base64 = base64.b64encode(pdf_bytes).decode('utf-8')
+            pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
             pdf_data_url = f"data:application/pdf;base64,{pdf_base64}"
 
             return NfeResponse(
@@ -815,11 +946,12 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
                 status="EMITIDA",
                 chave_acesso=chave_simulada,
                 protocolo=protocolo_simulado,
-                numero_nfe=req.numero_nfe,
-                serie=req.serie,
+                numero_nfe=numero_nfe_fiscal,
+                serie=serie_fiscal,
+                tentativas=1,
                 motivo="NF-e autorizada pela SEFAZ-PA (Homologação SVRS)",
                 xml_conteudo="<xml>nfe_simulada_sefaz_pa</xml>",
-                pdf_url=pdf_data_url
+                pdf_url=pdf_data_url,
             )
 
     except Exception as e:
@@ -829,10 +961,9 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest) -> NfeResponse:
             status="ERRO",
             numero_nfe=req.numero_nfe,
             serie=req.serie,
-            motivo=f"Rejeição SEFAZ ou erro de certificado: {str(e)}"
+            motivo=f"Rejeição SEFAZ ou erro de certificado: {str(e)}",
         )
     finally:
-        # Limpeza segura do certificado em disco
         if cert_path and os.path.exists(cert_path):
             try:
                 os.remove(cert_path)
