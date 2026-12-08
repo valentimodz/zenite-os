@@ -3493,9 +3493,35 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         return;
       }
       lastLoadedSellerKeyRef.current = syncKey;
-      carregarVendas(currentUserId, filtroMes);
-      carregarMetaVendedor(currentUserId, currentFilialId, filtroMes);
-      fetchVendedorData(currentFilialId, currentUserId, null, filtroMes);
+      (async () => {
+        let perfilAtualizado = profile;
+        try {
+          const { data: freshProfile } = await supabase
+            .from('profiles')
+            .select('id, nome, email, role, cargo, is_treinner, filial_id, empresa_id')
+            .eq('id', currentUserId)
+            .maybeSingle();
+
+          if (freshProfile) {
+            perfilAtualizado = { ...(profile || {}), ...freshProfile };
+            const roleMudou =
+              freshProfile.role !== profile?.role ||
+              Boolean(freshProfile.is_treinner) !== Boolean(profile?.is_treinner) ||
+              freshProfile.filial_id !== profile?.filial_id;
+            if (roleMudou) {
+              setProfile(prev => (prev ? { ...prev, ...freshProfile } : freshProfile));
+              setCache(`profile_${currentUserId}`, perfilAtualizado, 5);
+            }
+          }
+        } catch (errProfSync) {
+          console.warn('[Dashboard] Aviso ao revalidar perfil ativo:', errProfSync);
+        }
+
+        const filialAlvo = activeFilialId || perfilAtualizado?.filial_id || currentFilialId;
+        carregarVendas(currentUserId, filtroMes);
+        carregarMetaVendedor(currentUserId, filialAlvo, filtroMes, perfilAtualizado);
+        fetchVendedorData(filialAlvo, currentUserId, null, filtroMes);
+      })();
     }
   }, [activeSellerTab, activeTab, currentView, filtroMes, activeFilialId, profile?.filial_id, session?.user?.id, profile?.id, profile?.role]);
 
@@ -4214,6 +4240,58 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     setEditColabFilialId(member.filial_id || '');
   };
 
+  // Helper compartilhado para sincronizar role/cargo simultaneamente em public.profiles e public.usuarios
+  const sincronizarCargoEmProfilesEUsuarios = async ({ userId, email = null, role, isTreinner = null }) => {
+    const validEmail = (email && email !== 'N/A') ? email.trim() : null;
+    const roleUpper = String(role || '').toUpperCase();
+    const resolvedIsTreinner = isTreinner !== null ? Boolean(isTreinner) : roleUpper === 'TRAINEE';
+
+    let profRes = null;
+    if (userId) {
+      profRes = await supabase
+        .from('profiles')
+        .update({ role, is_treinner: resolvedIsTreinner })
+        .eq('id', userId)
+        .select();
+    }
+    if ((!profRes?.data || profRes.data.length === 0) && validEmail) {
+      const emailProfRes = await supabase
+        .from('profiles')
+        .update({ role, is_treinner: resolvedIsTreinner })
+        .ilike('email', validEmail)
+        .select();
+      if (emailProfRes?.data && emailProfRes.data.length > 0) {
+        profRes = emailProfRes;
+      }
+    }
+
+    // Sincronizar simultaneamente em public.usuarios (por id e fallback por e-mail)
+    try {
+      let userTableRes = null;
+      if (userId) {
+        userTableRes = await supabase
+          .from('usuarios')
+          .update({ role })
+          .eq('id', userId)
+          .select();
+      }
+      if ((!userTableRes?.data || userTableRes.data.length === 0) && validEmail) {
+        await supabase
+          .from('usuarios')
+          .update({ role })
+          .ilike('email', validEmail)
+          .select();
+      }
+      if (userTableRes?.error) {
+        console.warn('Aviso ao sincronizar cargo em public.usuarios:', userTableRes.error.message);
+      }
+    } catch (userErr) {
+      console.warn('Aviso ao atualizar public.usuarios:', userErr);
+    }
+
+    return profRes;
+  };
+
   const handleSaveEditColaborador = async (e) => {
     if (e) e.preventDefault();
     if (!editingColaborador) return;
@@ -4225,12 +4303,14 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
 
     setIsSavingEditColaborador(true);
     try {
+      const isTreinnerNovo = String(editColabRole || '').toUpperCase() === 'TRAINEE';
       const updatePayload = {
         nome: editColabNome.trim(),
         email: editColabEmail.trim(),
         telefone: editColabTelefone.trim() || null,
         cpf: editColabCpf.replace(/\D/g, '') || null,
         role: editColabRole,
+        is_treinner: isTreinnerNovo,
         filial_id: editColabFilialId || null
       };
 
@@ -4245,6 +4325,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           nome: editColabNome.trim(),
           email: editColabEmail.trim(),
           role: editColabRole,
+          is_treinner: isTreinnerNovo,
           filial_id: editColabFilialId || null
         };
         const { error: cleanErr } = await supabase
@@ -4254,6 +4335,13 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
 
         if (cleanErr) throw cleanErr;
       }
+
+      await sincronizarCargoEmProfilesEUsuarios({
+        userId: editingColaborador.id,
+        email: editColabEmail.trim() || editingColaborador.email,
+        role: editColabRole,
+        isTreinner: isTreinnerNovo
+      });
 
       // Se nova senha foi informada
       if (editColabSenha.trim()) {
@@ -4271,10 +4359,20 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
 
       showToast(`Dados de "${editColabNome.trim()}" atualizados com sucesso!`, 'success');
 
-      // Atualizar lista local de colaboradores
+      // Atualizar listas locais e invalidar caches
       setTeamMembers(prev =>
         prev.map(m => m.id === editingColaborador.id ? { ...m, ...updatePayload } : m)
       );
+      setVendedores(prev =>
+        prev.map(v => v.id === editingColaborador.id ? { ...v, ...updatePayload } : v)
+      );
+      invalidateCache('team_members_');
+      invalidateCache('vendedores_');
+
+      if (editingColaborador.id === session?.user?.id || editingColaborador.id === profile?.id) {
+        setProfile(prev => prev ? { ...prev, ...updatePayload } : prev);
+        invalidateCache(`profile_${editingColaborador.id}`);
+      }
 
       setEditingColaborador(null);
     } catch (err) {
@@ -4301,29 +4399,13 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     }
 
     try {
-      let updateRes = null;
-
-      // 1. Tentar UPDATE por ID (UUID)
-      if (profileId) {
-        updateRes = await supabase
-          .from('profiles')
-          .update({ role: newRole })
-          .eq('id', profileId)
-          .select();
-      }
-
-      // 2. Se UPDATE por ID não retornou linhas e há e-mail válido, tentar por e-mail
-      if ((!updateRes?.data || updateRes.data.length === 0) && validEmail) {
-        const emailRes = await supabase
-          .from('profiles')
-          .update({ role: newRole })
-          .ilike('email', validEmail)
-          .select();
-
-        if (emailRes?.data && emailRes.data.length > 0) {
-          updateRes = emailRes;
-        }
-      }
+      const isTreinnerNovo = String(newRole || '').toUpperCase() === 'TRAINEE';
+      const updateRes = await sincronizarCargoEmProfilesEUsuarios({
+        userId: profileId,
+        email: validEmail,
+        role: newRole,
+        isTreinner: isTreinnerNovo
+      });
 
       if (updateRes?.error) {
         console.error("Erro real do Supabase ao atualizar permissão:", updateRes.error);
@@ -4337,7 +4419,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       setTeamMembers(prev =>
         prev.map(member =>
           (member.id === profileId || (validEmail && member.email === validEmail))
-            ? { ...member, role: newRole }
+            ? { ...member, role: newRole, is_treinner: isTreinnerNovo }
             : member
         )
       );
@@ -4345,14 +4427,18 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       setVendedores(prev =>
         prev.map(v =>
           (v.id === profileId || (validEmail && v.email === validEmail))
-            ? { ...v, role: newRole }
+            ? { ...v, role: newRole, is_treinner: isTreinnerNovo }
             : v
         )
       );
 
+      invalidateCache('team_members_');
+      invalidateCache('vendedores_');
+
       // 2. Recarregamento de Sessão/Token se for o usuário logado
       if (profileId === session?.user?.id || profileId === profile?.id) {
-        setProfile(prev => prev ? { ...prev, role: newRole } : prev);
+        setProfile(prev => prev ? { ...prev, role: newRole, is_treinner: isTreinnerNovo } : prev);
+        invalidateCache(`profile_${profileId}`);
         await supabase.auth.refreshSession().catch(e => console.warn('Aviso ao recarregar sessão:', e));
       }
     } catch (err) {
@@ -5633,9 +5719,10 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   };
 
   // Buscar meta do vendedor logado dinamicamente para o mês (com fallback inteligente)
-  const carregarMetaVendedor = async (userId, filialId, targetMes = null) => {
+  const carregarMetaVendedor = async (userId, filialId, targetMes = null, activeProfileOverride = null) => {
+    const perfilAtivo = activeProfileOverride || profile;
     const userAuthId = session?.user?.id || userId;
-    const profileId = profile?.id || userId;
+    const profileId = perfilAtivo?.id || userId;
     if (!userAuthId && !profileId) return;
 
     setLoadingMetaVendedor(true);
@@ -5695,7 +5782,8 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
             .maybeSingle();
 
           if (regData) {
-            const isTrainee = Boolean(profile?.is_treinner) || (profile?.role || '').toUpperCase().includes('TRAINEE');
+            const roleUpper = String(perfilAtivo?.role || '').toUpperCase();
+            const isTrainee = roleUpper.includes('TRAINEE') || (Boolean(perfilAtivo?.is_treinner) && (!roleUpper || roleUpper === 'TRAINEE'));
             const valorCalculado = isTrainee
               ? (Number(regData.meta_trainee_boleto || regData.meta_trainee_boletos) || 30000)
               : (Number(regData.meta_vendedor_boleto || regData.meta_boleto) || 67500);
@@ -8035,6 +8123,21 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         .eq('id', vendedorId);
 
       if (error) throw error;
+
+      // Sincronizar cargo simultaneamente em public.usuarios
+      try {
+        await supabase
+          .from('usuarios')
+          .update({ role: novoCargo })
+          .eq('id', vendedorId);
+      } catch (usrErr) {
+        console.warn('Aviso ao sincronizar role em public.usuarios:', usrErr);
+      }
+
+      if (vendedorId === session?.user?.id || vendedorId === profile?.id) {
+        setProfile(prev => prev ? { ...prev, is_treinner: novoStatusTrainee, role: novoCargo, cargo: novoCargo } : prev);
+        invalidateCache(`profile_${vendedorId}`);
+      }
 
       invalidateCache('vendedores_');
       invalidateCache('team_members_');
@@ -18573,7 +18676,8 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       (x.mes_ano === mesAlvo || x.mes_referencia === mesAlvo)
     );
 
-    const isTrainee = Boolean(profile?.is_treinner) || (profile?.role || '').toUpperCase().includes('TRAINEE');
+    const roleAtivoUpper = String(profile?.role || '').toUpperCase();
+    const isTrainee = roleAtivoUpper.includes('TRAINEE') || (Boolean(profile?.is_treinner) && (!roleAtivoUpper || roleAtivoUpper === 'TRAINEE'));
 
     // Metas configuradas com mapeamento oficial da tabela 'metas':
     // Trainee: metaTotal = R$ 40.000, metaBoleto = R$ 35.000, metaAcessorios = R$ 5.000
@@ -29782,6 +29886,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                               </div>
                               <p className="text-xs text-gray-400 flex items-center gap-1.5 flex-wrap">
                                 Mês selecionado: <span className="text-purple-300 font-bold font-mono">{filtroMes}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-gray-300 border border-white/10 font-semibold uppercase">
+                                  Cargo: {profile?.role || 'VENDEDOR'}
+                                </span>
                                 {metasInfo?.metaRegistro?.origem && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-950/50 text-purple-300 border border-purple-800/40 font-semibold">
                                     Base: {metasInfo.metaRegistro.origem === 'configuracoes_metas_filial' ? 'Configuração Padrão da Filial' : 'Meta Individual'}
@@ -29809,8 +29916,8 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                           </div>
                         </div>
 
-                        {/* Indicador de Perfil Trainee */}
-                        {profile?.is_treinner && (
+                        {/* Indicador de Perfil Trainee (baseado no cargo ativo do usuário) */}
+                        {(String(profile?.role || '').toUpperCase().includes('TRAINEE') || (Boolean(profile?.is_treinner) && (!profile?.role || String(profile?.role || '').toUpperCase() === 'TRAINEE'))) && (
                           <div className="border border-yellow-800/40 bg-yellow-950/10 text-yellow-400 p-4 rounded-lg flex items-center gap-3 text-xs leading-relaxed">
                             <AlertCircle size={20} className="shrink-0" />
                             <div>
