@@ -11099,18 +11099,36 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     const filialIdInicial = venda.filial_id || '';
     setVendaNewFilialId(filialIdInicial ? String(filialIdInicial) : '');
 
-    // Identificar Data da Venda inicial (YYYY-MM-DD)
+    // Identificar Data da Venda inicial (YYYY-MM-DD no fuso horário local America/Sao_Paulo)
     const rawDataVenda = venda.created_at || venda.data_venda || venda.data || venda.date || '';
     let dataVendaInicial = '';
     if (rawDataVenda) {
       try {
-        const d = new Date(rawDataVenda);
-        if (!isNaN(d.getTime())) {
-          dataVendaInicial = d.toISOString().split('T')[0];
-        } else if (typeof rawDataVenda === 'string' && rawDataVenda.includes('T')) {
-          dataVendaInicial = rawDataVenda.split('T')[0];
-        } else if (typeof rawDataVenda === 'string' && rawDataVenda.length >= 10) {
-          dataVendaInicial = rawDataVenda.substring(0, 10);
+        if (typeof rawDataVenda === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDataVenda.trim())) {
+          dataVendaInicial = rawDataVenda.trim();
+        } else {
+          const d = new Date(rawDataVenda);
+          if (!isNaN(d.getTime())) {
+            try {
+              const formatted = new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'America/Sao_Paulo',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+              }).format(d);
+              if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+                dataVendaInicial = formatted;
+              }
+            } catch (_) {}
+            if (!dataVendaInicial) {
+              const y = d.getFullYear();
+              const m = String(d.getMonth() + 1).padStart(2, '0');
+              const day = String(d.getDate()).padStart(2, '0');
+              dataVendaInicial = `${y}-${m}-${day}`;
+            }
+          } else if (typeof rawDataVenda === 'string' && rawDataVenda.length >= 10) {
+            dataVendaInicial = rawDataVenda.substring(0, 10);
+          }
         }
       } catch (_) {
         dataVendaInicial = '';
@@ -11241,24 +11259,43 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     const precoUnitario = novaQtd > 0 ? (novoValor / novaQtd) : novoValor;
 
     try {
-      // Formatar nova data mantendo o horário original se disponível ou meio-dia UTC
+      // Formatar nova data preservando o horário original no fuso -03:00 (America/Sao_Paulo)
       let novaDataIso = null;
       if (dataVenda) {
+        let horaOriginal = '12:00:00';
         try {
           const originalDate = new Date(editingVenda.created_at || editingVenda.data_venda || Date.now());
-          const timePart = !isNaN(originalDate.getTime())
-            ? originalDate.toISOString().substring(10)
-            : 'T12:00:00.000Z';
-          novaDataIso = `${dataVenda}${timePart}`;
+          if (!isNaN(originalDate.getTime())) {
+            try {
+              const parts = new Intl.DateTimeFormat('pt-BR', {
+                timeZone: 'America/Sao_Paulo',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false
+              }).formatToParts(originalDate);
+              const hh = parts.find(p => p.type === 'hour')?.value || '12';
+              const mm = parts.find(p => p.type === 'minute')?.value || '00';
+              const ss = parts.find(p => p.type === 'second')?.value || '00';
+              horaOriginal = `${hh === '24' ? '00' : hh}:${mm}:${ss}`;
+            } catch (_) {
+              const hh = String(originalDate.getHours()).padStart(2, '0');
+              const mm = String(originalDate.getMinutes()).padStart(2, '0');
+              const ss = String(originalDate.getSeconds()).padStart(2, '0');
+              horaOriginal = `${hh}:${mm}:${ss}`;
+            }
+          }
         } catch (_) {
-          novaDataIso = `${dataVenda}T12:00:00.000Z`;
+          horaOriginal = '12:00:00';
         }
+        novaDataIso = `${dataVenda}T${horaOriginal}-03:00`;
       }
 
       // Formatar dados de Trainee / Assistente participante
       const resolvedTraineeId = vendaHasTrainee && vendaTraineeId ? vendaTraineeId : null;
       const resolvedTraineeNome = vendaHasTrainee && vendaTraineeNome ? vendaTraineeNome : null;
       const resolvedComissaoTrainee = vendaHasTrainee ? parseValorNumerico(vendaComissaoTrainee) : 0;
+      const nomeProdutoCorrigido = novoNome || editingVenda.produto_nome || editingVenda.produtos?.nome || 'Produto';
 
       // 1. UPDATE direto na tabela 'vendas' garantindo sincronização total com colunas reais
       const updatePayload = {
@@ -11270,7 +11307,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         metodo_pagamento: novoMetodo,
         financeira: resolvedFinanceira,
         financeira_parceira: resolvedFinanceira,
-        produto_nome: novoNome || editingVenda.produto_nome || editingVenda.produtos?.nome || 'Produto',
+        produto_nome: nomeProdutoCorrigido,
+        produtos_descricao: nomeProdutoCorrigido,
+        itens_resumo: nomeProdutoCorrigido,
         categoria: novaCategoria,
         vendedor_id: novoVendedorId,
         usuario_id: novoVendedorId,
@@ -11304,7 +11343,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           comissao: comissaoTratada,
           comissao_vendedor: comissaoTratada,
           metodo_pagamento: novoMetodo,
-          produto_nome: novoNome || editingVenda.produto_nome || editingVenda.produtos?.nome || 'Produto',
+          produto_nome: nomeProdutoCorrigido,
+          produtos_descricao: nomeProdutoCorrigido,
+          itens_resumo: nomeProdutoCorrigido,
           categoria: novaCategoria,
           vendedor_id: novoVendedorId,
           usuario_id: novoVendedorId,
@@ -11402,34 +11443,54 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         console.warn('Registro em sales_audit_logs ignorado ou não disponível:', auditErr);
       }
 
-      // 3.1 ATUALIZAÇÃO OBRIGATÓRIA NO ITEM DA VENDA: Sincronizar na tabela 'itens_venda'
+      // 3.1 ATUALIZAÇÃO NO ITEM DA VENDA: Sincronizar na tabela 'itens_venda' (quando a venda possuir 1 item)
       try {
-        const itemUpdatePayload = {
-          produto_nome: novoNome || editingVenda.produto_nome || 'Produto',
-          preco_unitario: precoUnitario,
-          valor_total: novoValor,
-          comissao: comissaoTratada,
-          comissao_trainee: resolvedComissaoTrainee,
-          trainee_id: resolvedTraineeId,
-          filial_id: novaFilialId,
-          vendedor_id: novoVendedorId
-        };
+        let qtdItensVenda = Array.isArray(editingVenda?.itens_venda) ? editingVenda.itens_venda.length : null;
+        if (qtdItensVenda === null) {
+          const { data: itensCheck } = await supabase
+            .from('itens_venda')
+            .select('id')
+            .eq('venda_id', vendaId);
+          qtdItensVenda = Array.isArray(itensCheck) ? itensCheck.length : 0;
+        }
 
-        const { error: itemUpdateErr } = await supabase
-          .from('itens_venda')
-          .update(itemUpdatePayload)
-          .eq('venda_id', vendaId);
+        if (qtdItensVenda === 1) {
+          const itemUpdatePayload = {
+            produto_nome: nomeProdutoCorrigido,
+            preco_unitario: precoUnitario,
+            valor_total: novoValor,
+            comissao: comissaoTratada,
+            comissao_trainee: resolvedComissaoTrainee,
+            trainee_id: resolvedTraineeId,
+            filial_id: novaFilialId,
+            vendedor_id: novoVendedorId
+          };
 
-        if (itemUpdateErr) {
-          console.warn('Tentando fallback de update em itens_venda:', itemUpdateErr);
-          // Fallback resiliente caso alguma coluna não exista
+          const { error: itemUpdateErr } = await supabase
+            .from('itens_venda')
+            .update(itemUpdatePayload)
+            .eq('venda_id', vendaId);
+
+          if (itemUpdateErr) {
+            console.warn('Tentando fallback de update em itens_venda:', itemUpdateErr);
+            // Fallback resiliente caso alguma coluna não exista
+            await supabase
+              .from('itens_venda')
+              .update({
+                produto_nome: nomeProdutoCorrigido,
+                preco_unitario: precoUnitario,
+                valor_total: novoValor,
+                comissao: comissaoTratada
+              })
+              .eq('venda_id', vendaId);
+          }
+        } else if (qtdItensVenda > 1) {
+          // Em vendas multi-item, atualiza apenas metadados comuns sem sobrescrever o nome individual de todos os itens
           await supabase
             .from('itens_venda')
             .update({
-              produto_nome: novoNome || editingVenda.produto_nome || 'Produto',
-              preco_unitario: precoUnitario,
-              valor_total: novoValor,
-              comissao: comissaoTratada
+              filial_id: novaFilialId,
+              vendedor_id: novoVendedorId
             })
             .eq('venda_id', vendaId);
         }
@@ -11454,14 +11515,16 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
             usuario: { ...(v.usuario || {}), id: novoVendedorId, nome: novoVendedorNome },
             usuarios: { ...(v.usuarios || {}), id: novoVendedorId, nome: novoVendedorNome },
             profiles: { ...(v.profiles || {}), id: novoVendedorId, nome: novoVendedorNome },
-            produto_nome: novoNome || v.produto_nome,
+            produto_nome: nomeProdutoCorrigido,
+            produtos_descricao: nomeProdutoCorrigido,
+            itens_resumo: nomeProdutoCorrigido,
             comissao: comissaoTratada,
             comissao_vendedor: comissaoTratada,
             comissao_trainee: resolvedComissaoTrainee,
-            itens_venda: Array.isArray(v.itens_venda) && v.itens_venda.length > 0
+            itens_venda: Array.isArray(v.itens_venda) && v.itens_venda.length === 1
               ? v.itens_venda.map((it, idx) => idx === 0 ? {
                 ...it,
-                produto_nome: novoNome,
+                produto_nome: nomeProdutoCorrigido,
                 preco_unitario: precoUnitario,
                 valor_total: novoValor,
                 comissao: comissaoTratada,
@@ -11492,14 +11555,16 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
             usuario: { ...(v.usuario || {}), id: novoVendedorId, nome: novoVendedorNome },
             usuarios: { ...(v.usuarios || {}), id: novoVendedorId, nome: novoVendedorNome },
             profiles: { ...(v.profiles || {}), id: novoVendedorId, nome: novoVendedorNome },
-            produto_nome: novoNome || v.produto_nome,
+            produto_nome: nomeProdutoCorrigido,
+            produtos_descricao: nomeProdutoCorrigido,
+            itens_resumo: nomeProdutoCorrigido,
             comissao: comissaoTratada,
             comissao_vendedor: comissaoTratada,
             comissao_trainee: resolvedComissaoTrainee,
-            itens_venda: Array.isArray(v.itens_venda) && v.itens_venda.length > 0
+            itens_venda: Array.isArray(v.itens_venda) && v.itens_venda.length === 1
               ? v.itens_venda.map((it, idx) => idx === 0 ? {
                 ...it,
-                produto_nome: novoNome,
+                produto_nome: nomeProdutoCorrigido,
                 preco_unitario: precoUnitario,
                 valor_total: novoValor,
                 comissao: comissaoTratada,
@@ -28993,12 +29058,12 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                                 // 1. Coluna VENDEDOR com fallback abrangente e mapa de funcionários
                                 const vendedorNome = extrairNomeVendedor(sale);
 
-                                // 2. Coluna PRODUTO: exibir o nome do primeiro item de itens_venda ou, caso o array esteja vazio, exibir 'Venda Direta / Aparelho'
+                                // 2. Coluna PRODUTO: priorizar sale.produto_nome (editado na correção) antes de itens_venda[0] ou produtos.nome
                                 const primeiroItemNome = Array.isArray(sale.itens_venda) && sale.itens_venda.length > 0
                                   ? (sale.itens_venda[0]?.produto_nome || sale.itens_venda[0]?.nome)
                                   : null;
                                 const prodObj = produtos.find(p => String(p.id) === String(sale.produto_id)) || catalogoProdutos.find(cp => String(cp.id) === String(sale.produto_id));
-                                const produtoNome = primeiroItemNome || sale.produto_nome || prodObj?.nome || 'Venda Direta / Aparelho';
+                                const produtoNome = sale.produto_nome || primeiroItemNome || sale.produtos?.nome || prodObj?.nome || sale.produtos_descricao || sale.itens_resumo || 'Venda Direta / Aparelho';
 
                                 // 3. Coluna FILIAL: exibir venda.filiais?.nome || 'Monkey Shop'
                                 const filialNome = sale.filiais?.nome || filiais.find(f => f.id === sale.filial_id)?.nome || 'Monkey Shop';
@@ -30856,7 +30921,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                               {clienteHistoricoVendas.map(venda => {
                                 const primeiroItem = Array.isArray(venda.itens) && venda.itens.length > 0 ? venda.itens[0] : null;
                                 const prodObj = produtos.find(p => String(p.id) === String(venda.produto_id));
-                                const prodNome = primeiroItem?.produto_nome || venda.produtos?.nome || venda.produto_nome || prodObj?.nome || venda.produtos_descricao || venda.itens_resumo || 'Produto Geral';
+                                const prodNome = venda.produto_nome || primeiroItem?.produto_nome || venda.produtos?.nome || prodObj?.nome || venda.produtos_descricao || venda.itens_resumo || 'Produto Geral';
                                 const imeiVal = primeiroItem?.imei || venda.imei_novo || venda.imei || venda.used_imei || null;
                                 const finName = venda.financeira_parceira || venda.financeira || venda.metodo_pagamento?.toUpperCase() || 'PDV';
 
