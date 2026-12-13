@@ -1018,7 +1018,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   const [selectedFaturasCompany, setSelectedFaturasCompany] = useState(null);
   const [companyFaturas, setCompanyFaturas] = useState([]);
   const [isFiscalLoading, setIsFiscalLoading] = useState(false);
-  const [modalNfePdf, setModalNfePdf] = useState(null); // { chave, pdfUrl }
+  const [modalNfePdf, setModalNfePdf] = useState(null); // { chave, pdfUrl, xmlUrl, xmlConteudo, numero, serie, protocolo, ambiente, reciboDados }
+  const [chaveNfeCopiada, setChaveNfeCopiada] = useState(false);
+  const [baixandoXmlNfe, setBaixandoXmlNfe] = useState(false);
   const [nfeAjusteNumeracaoAberto, setNfeAjusteNumeracaoAberto] = useState(false);
   const [nfeSerieAjuste, setNfeSerieAjuste] = useState('');
   const [nfeNumeroAjuste, setNfeNumeroAjuste] = useState('');
@@ -3046,7 +3048,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           try {
             const { data: nfeExistente } = await supabase
               .from('notas_fiscais')
-              .select('id, numero_nfe, serie, chave_acesso, danfe_pdf_url, status')
+              .select('id, numero_nfe, serie, chave_acesso, protocolo_autorizacao, danfe_pdf_url, xml_conteudo, status')
               .eq('venda_id', pdvReciboDados.venda_id)
               .in('status', ['AUTORIZADA', 'EMITIDA'])
               .order('created_at', { ascending: false })
@@ -3076,7 +3078,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                 nfe_id: nfeJaEmitida.chave_acesso || prev.nfe_id,
                 nfe_numero: nfeJaEmitida.numero_nfe || prev.nfe_numero,
                 nfe_serie: nfeJaEmitida.serie || prev.nfe_serie,
-                nfe_pdf_url: nfeJaEmitida.danfe_pdf_url || prev.nfe_pdf_url
+                nfe_protocolo: nfeJaEmitida.protocolo_autorizacao || prev.nfe_protocolo,
+                nfe_pdf_url: nfeJaEmitida.danfe_pdf_url || prev.nfe_pdf_url,
+                nfe_xml_conteudo: nfeJaEmitida.xml_conteudo || prev.nfe_xml_conteudo
               } : {})
             };
           });
@@ -6840,20 +6844,37 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       }
 
       const pdfUrl = data.pdf_url;
-      setPdvReciboDados(prev => ({
-        ...prev,
+      const ambEmitido = Number(fiscalAmbiente || 2);
+      const reciboAtualizado = {
+        ...reciboDados,
         nfe_id: data.chave_acesso,
-        nfe_numero: data.numero_nfe || prev?.nfe_numero,
-        nfe_serie: data.serie || prev?.nfe_serie,
+        nfe_numero: data.numero_nfe || reciboDados?.nfe_numero,
+        nfe_serie: data.serie || reciboDados?.nfe_serie,
+        nfe_protocolo: data.protocolo || reciboDados?.nfe_protocolo,
         nfe_pdf_url: pdfUrl,
+        nfe_xml_url: data.xml_url || reciboDados?.nfe_xml_url || null,
+        nfe_xml_conteudo: data.xml_conteudo || reciboDados?.nfe_xml_conteudo || null,
+        nfe_ambiente: ambEmitido,
         nfe_status: 'EMITIDA'
+      };
+      setPdvReciboDados(prev => ({
+        ...(prev || {}),
+        ...reciboAtualizado
       }));
       setNfeAjusteNumeracaoAberto(false);
+      setChaveNfeCopiada(false);
 
-      // Abrir Modal amigável com opção para visualizar e baixar o PDF da Nota Fiscal
+      // Abrir Modal Split-View de confirmação da NF-e com resumo + Mini-DANFE
       setModalNfePdf({
         chave: data.chave_acesso,
-        pdfUrl: pdfUrl
+        pdfUrl: pdfUrl,
+        xmlUrl: data.xml_url || null,
+        xmlConteudo: data.xml_conteudo || null,
+        numero: data.numero_nfe,
+        serie: data.serie,
+        protocolo: data.protocolo || null,
+        ambiente: ambEmitido,
+        reciboDados: reciboAtualizado
       });
 
     } catch (err) {
@@ -32778,18 +32799,26 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                     <div className="flex-1 bg-green-950/30 border border-green-800/50 text-green-400 font-bold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-sm">
                       <CheckCircle2 size={15} /> NF-e Autorizada {pdvReciboDados.nfe_numero ? `(${pdvReciboDados.nfe_serie ? `Série ${pdvReciboDados.nfe_serie} · ` : ''}Nº ${pdvReciboDados.nfe_numero})` : ''}
                     </div>
-                    {pdvReciboDados.nfe_pdf_url && (
+                    {(pdvReciboDados.nfe_pdf_url || pdvReciboDados.nfe_id) && (
                       <button
                         type="button"
                         onClick={() => {
+                          setChaveNfeCopiada(false);
                           setModalNfePdf({
                             chave: pdvReciboDados.nfe_id,
-                            pdfUrl: pdvReciboDados.nfe_pdf_url
+                            pdfUrl: pdvReciboDados.nfe_pdf_url,
+                            xmlUrl: pdvReciboDados.nfe_xml_url || null,
+                            xmlConteudo: pdvReciboDados.nfe_xml_conteudo || null,
+                            numero: pdvReciboDados.nfe_numero,
+                            serie: pdvReciboDados.nfe_serie,
+                            protocolo: pdvReciboDados.nfe_protocolo || null,
+                            ambiente: pdvReciboDados.nfe_ambiente || Number(fiscalAmbiente || 2),
+                            reciboDados: pdvReciboDados
                           });
                         }}
-                        className="bg-[#6A0DAD] hover:bg-[#500885] border border-purple-500/50 text-xs font-bold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 text-white shadow-md shadow-[#6A0DAD]/30 cursor-pointer"
+                        className="bg-[#7c3aed] hover:bg-[#6d28d9] border border-purple-500/50 text-xs font-bold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 text-white shadow-md shadow-[#7c3aed]/30 cursor-pointer"
                       >
-                        <FileText size={14} /> 📄 Ver DANFE / Baixar PDF
+                        <FileText size={14} /> 📄 Ver DANFE / Opções NF-e
                       </button>
                     )}
                   </div>
@@ -33099,142 +33128,800 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           </div>
         )}
 
-        {/* MODAL PARA VISUALIZAR E BAIXAR O PDF DA NOTA FISCAL (DANFE) */}
-        {modalNfePdf && (
-          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-fadeIn font-sans">
-            <div className="bg-card text-card-foreground border border-border rounded-2xl max-w-2xl w-full p-6 sm:p-7 space-y-6 shadow-2xl relative animate-scaleIn">
+        {/* MODAL DE CONFIRMAÇÃO NF-E SPLIT-VIEW (CONTROLES + MINI-DANFE VISUAL) */}
+        {modalNfePdf && (() => {
+          const vendaCtx = modalNfePdf.reciboDados || pdvReciboDados || {};
+          const chaveBruta = String(modalNfePdf.chave || vendaCtx.nfe_id || '').trim();
+          const chaveDigitos = chaveBruta.replace(/\D/g, '');
+          const chaveFormatada = chaveDigitos
+            ? chaveDigitos.replace(/(\d{4})(?=\d)/g, '$1 ')
+            : (chaveBruta || '---');
 
-              {/* Botão de Fechar */}
-              <button
-                type="button"
-                onClick={() => setModalNfePdf(null)}
-                className="absolute right-4 top-4 p-1.5 rounded-lg bg-surface border border-border hover:border-destructive text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
-                title="Fechar"
-              >
-                <X size={16} />
-              </button>
+          // Extrair série e número da chave de 44 dígitos caso não informados explicitamente
+          const serieExtraidaChave = chaveDigitos.length === 44 ? String(parseInt(chaveDigitos.slice(22, 25), 10) || 2) : null;
+          const numExtraidoChave = chaveDigitos.length === 44 ? String(parseInt(chaveDigitos.slice(25, 34), 10) || '') : null;
 
-              {/* Cabeçalho de Sucesso */}
-              <div className="text-center space-y-2">
-                <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto shadow-lg shadow-emerald-950/30">
-                  <CheckCircle2 size={32} />
-                </div>
-                <h3 className="text-xl font-extrabold text-foreground tracking-tight">
-                  NF-e Emitida com Sucesso!
-                </h3>
-                <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                  A Nota Fiscal Eletrônica (Modelo 55) foi homologada pela SEFAZ. Você pode baixar o PDF da DANFE ou abrir diretamente no navegador.
-                </p>
-              </div>
+          const numeroNfe = modalNfePdf.numero || vendaCtx.nfe_numero || numExtraidoChave || '---';
+          const serieNfe = modalNfePdf.serie || vendaCtx.nfe_serie || serieExtraidaChave || '2';
+          const protocoloNfe = modalNfePdf.protocolo || vendaCtx.nfe_protocolo || 'Autorizado SEFAZ';
+          const ambienteNfe = Number(modalNfePdf.ambiente || vendaCtx.nfe_ambiente || fiscalAmbiente || 2);
+          const isProducao = ambienteNfe === 1;
 
-              {/* Box com Chave de Acesso */}
-              <div className="bg-surface-elevated/60 border border-border/80 rounded-xl p-3.5 space-y-1.5 text-center">
-                <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
-                  Chave de Acesso SEFAZ
-                </span>
-                <span className="font-mono font-bold text-xs sm:text-sm text-primary break-all select-all block bg-surface/80 py-1.5 px-2 rounded-lg border border-border/60">
-                  {modalNfePdf.chave || '---'}
-                </span>
-              </div>
+          // Resolver dados do Emitente (Filial / Monkey Shop)
+          const filialCadastradaNfe = (filiais || []).find(f => String(f.id) === String(vendaCtx.filial_id || activeFilialId || profile?.filial_id));
+          const emitenteInfo = resolverDadosFilial({
+            nome: vendaCtx.filial_nome || filialCadastradaNfe?.nome || company?.nome || 'Monkey Shop',
+            cnpj: vendaCtx.filial_cnpj || filialCadastradaNfe?.cnpj || fiscalCnpj || company?.cnpj || '',
+            endereco: vendaCtx.filial_endereco || filialCadastradaNfe?.endereco || '',
+            telefone: vendaCtx.filial_telefone || filialCadastradaNfe?.telefone || '',
+            logo_url: vendaCtx.filial_logo || filialCadastradaNfe?.logo_url || null
+          }, vendaCtx.filial_nome || filialCadastradaNfe?.nome || 'Monkey Shop');
 
-              {/* Ações: Baixar PDF / Abrir em Nova Aba */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const url = String(modalNfePdf.pdfUrl || '').trim();
-                    if (!url) return;
-                    const isSafeScheme =
-                      url.startsWith('https://') ||
-                      url.startsWith('http://') ||
-                      url.startsWith('blob:') ||
-                      url.startsWith('data:application/pdf;base64,');
-                    if (!isSafeScheme) return;
-                    if (url.startsWith('data:application/pdf;base64,')) {
-                      try {
-                        const byteCharacters = atob(url.split(',')[1]);
-                        const byteNumbers = new Array(byteCharacters.length);
-                        for (let i = 0; i < byteCharacters.length; i++) {
-                          byteNumbers[i] = byteCharacters.charCodeAt(i);
-                        }
-                        const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
-                        const blobUrl = URL.createObjectURL(blob);
-                        const link = document.createElement('a');
-                        link.href = blobUrl;
-                        link.download = `DANFE_${modalNfePdf.chave || 'NFE'}.pdf`;
-                        document.body.appendChild(link);
-                        link.click();
-                        document.body.removeChild(link);
-                      } catch (e) {
-                        const link = document.createElement('a');
-                        link.href = url;
-                        link.download = `DANFE_${modalNfePdf.chave || 'NFE'}.pdf`;
-                        link.click();
-                      }
-                    } else {
-                      const link = document.createElement('a');
-                      link.href = url;
-                      link.download = `DANFE_${modalNfePdf.chave || 'NFE'}.pdf`;
-                      link.target = '_blank';
-                      link.rel = 'noopener noreferrer';
-                      document.body.appendChild(link);
-                      link.click();
-                      document.body.removeChild(link);
-                    }
-                  }}
-                  className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl transition-all shadow-lg shadow-emerald-950/30 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Download size={16} /> Baixar DANFE em PDF
-                </button>
+          const emitenteNome = emitenteInfo?.nome || 'MONKEY SHOP';
+          const emitenteCnpj = emitenteInfo?.cnpj || fiscalCnpj || '---';
+          const emitenteEndereco = emitenteInfo?.endereco || 'Marabá - PA';
+          const emitenteTelefone = emitenteInfo?.telefone || '';
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const url = String(modalNfePdf.pdfUrl || '').trim();
-                    if (!url) return;
-                    const isSafeScheme =
-                      url.startsWith('https://') ||
-                      url.startsWith('http://') ||
-                      url.startsWith('blob:') ||
-                      url.startsWith('data:application/pdf;base64,');
-                    if (!isSafeScheme) return;
-                    if (url.startsWith('data:application/pdf;base64,')) {
-                      try {
-                        const byteCharacters = atob(url.split(',')[1]);
-                        const byteNumbers = new Array(byteCharacters.length);
-                        for (let i = 0; i < byteCharacters.length; i++) {
-                          byteNumbers[i] = byteCharacters.charCodeAt(i);
-                        }
-                        const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
-                        const blobUrl = URL.createObjectURL(blob);
-                        window.open(blobUrl, '_blank', 'noopener,noreferrer');
-                      } catch (e) {
-                        window.open(url, '_blank', 'noopener,noreferrer');
-                      }
-                    } else {
-                      window.open(url, '_blank', 'noopener,noreferrer');
-                    }
-                  }}
-                  className="w-full py-3.5 px-4 bg-[#6A0DAD] hover:bg-[#500885] text-white font-bold text-xs rounded-xl transition-all shadow-lg shadow-[#6A0DAD]/20 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <FileText size={16} /> Visualizar em Nova Aba
-                </button>
-              </div>
+          // Resolver Destinatário
+          const cliNfe = resolverClienteRecibo(vendaCtx, clientes);
+          const destNome = cliNfe?.nome || vendaCtx.cliente_nome || 'CONSUMIDOR FINAL';
+          const destDocLimpo = String(cliNfe?.cpfCnpj || vendaCtx.cliente_cpf_cnpj || vendaCtx.cliente_documento || '').replace(/\D/g, '');
+          const formatarCpfCnpjCompleto = (d) => {
+            if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+            if (d.length === 14) return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+            return cliNfe?.cpfCnpj || 'Não informado';
+          };
+          const destDocumento = destDocLimpo ? formatarCpfCnpjCompleto(destDocLimpo) : (cliNfe?.cpfCnpj || 'Não informado');
+          const destTelefone = cliNfe?.telefone || vendaCtx.cliente_telefone || 'Não informado';
+          const destEnderecoObj = cliNfe?.clienteObj || cliNfe?.clientesRel || {};
+          const destEnderecoLinha = [
+            destEnderecoObj.logradouro,
+            destEnderecoObj.numero ? `Nº ${destEnderecoObj.numero}` : null,
+            destEnderecoObj.bairro,
+            destEnderecoObj.cidade ? `${destEnderecoObj.cidade}/${destEnderecoObj.uf || 'PA'}` : null
+          ].filter(Boolean).join(', ') || 'Marabá/PA';
 
-              {/* Botão de Concluir */}
-              <div className="pt-2 border-t border-border flex justify-end">
+          // Resolver Itens / Mercadoria + IMEI + Valor Total
+          const itensLista = (Array.isArray(vendaCtx.itens) && vendaCtx.itens.length > 0)
+            ? vendaCtx.itens
+            : (Array.isArray(vendaCtx.itens_venda) && vendaCtx.itens_venda.length > 0)
+              ? vendaCtx.itens_venda
+              : (vendaCtx.produto_novo ? [vendaCtx.produto_novo] : []);
+
+          const itensNormalizados = itensLista.length > 0
+            ? itensLista.map((it, i) => {
+                const qtd = Number(it.quantidade ?? it.qtd ?? 1) || 1;
+                const vUnit = Number(
+                  it.preco_unitario ?? it.valor_unitario ?? it.preco_venda ?? it.preco ?? it.valor ??
+                  (it.subtotal && qtd ? it.subtotal / qtd : 0) ??
+                  (it.valor_total && qtd ? it.valor_total / qtd : 0) ?? 0
+                );
+                const vTot = Number(it.subtotal ?? it.total ?? it.valor_total ?? (vUnit * qtd) ?? 0);
+                return {
+                  codigo: String(it.codigo || it.sku || it.produto_id || (i + 1)).slice(0, 8).toUpperCase(),
+                  nome: it.nome || it.produto_nome || it.descricao || it.produto?.nome || vendaCtx.produto_nome || 'MERCADORIA',
+                  imei: it.imei || it.serial || it.numero_serie || it.produto?.imei || (i === 0 ? (vendaCtx.imei || vendaCtx.imei_novo) : null) || null,
+                  ncm: it.ncm || it.produto?.ncm || '85171300',
+                  cfop: it.cfop || '5102',
+                  qtd,
+                  vUnit: vUnit > 0 ? vUnit : (vTot / qtd),
+                  vTot: vTot > 0 ? vTot : (vUnit * qtd)
+                };
+              })
+            : [{
+                codigo: '001',
+                nome: vendaCtx.produto_nome || vendaCtx.produtos_descricao || vendaCtx.itens_resumo || 'PRODUTO / MERCADORIA',
+                imei: vendaCtx.imei || vendaCtx.imei_novo || null,
+                ncm: '85171300',
+                cfop: '5102',
+                qtd: Number(vendaCtx.quantidade || 1) || 1,
+                vUnit: parseMonetaryValue(vendaCtx.valor_total ?? vendaCtx.total ?? 0),
+                vTot: parseMonetaryValue(vendaCtx.valor_total ?? vendaCtx.total ?? 0)
+              }];
+
+          const somaItensCalc = itensNormalizados.reduce((acc, it) => acc + (Number(it.vTot) || 0), 0);
+          const valorTotalNota = parseMonetaryValue(vendaCtx.valor_total ?? vendaCtx.total ?? vendaCtx.total_pago ?? 0) || somaItensCalc;
+          const valorTotalFormatado = Number(valorTotalNota || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+          const itemPrincipal = itensNormalizados[0];
+          const resumoMercadoria = itensNormalizados.length > 1
+            ? `${itemPrincipal.nome} (+${itensNormalizados.length - 1} ${itensNormalizados.length - 1 === 1 ? 'item' : 'itens'})`
+            : itemPrincipal.nome;
+          const imeisVinculados = itensNormalizados.map(it => it.imei).filter(Boolean);
+          const dataEmissaoFmt = vendaCtx.data || vendaCtx.created_at
+            ? new Date(vendaCtx.data || vendaCtx.created_at).toLocaleDateString('pt-BR')
+            : new Date().toLocaleDateString('pt-BR');
+
+          const obterPdfBlobOuUrl = () => {
+            const url = String(modalNfePdf.pdfUrl || vendaCtx.nfe_pdf_url || '').trim();
+            if (!url) return null;
+            const isSafeScheme =
+              url.startsWith('https://') ||
+              url.startsWith('http://') ||
+              url.startsWith('blob:') ||
+              url.startsWith('data:application/pdf;base64,');
+            if (!isSafeScheme) return null;
+            if (url.startsWith('data:application/pdf;base64,')) {
+              try {
+                const byteCharacters = atob(url.split(',')[1]);
+                const byteNumbers = new Array(byteCharacters.length);
+                for (let i = 0; i < byteCharacters.length; i++) {
+                  byteNumbers[i] = byteCharacters.charCodeAt(i);
+                }
+                const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
+                return URL.createObjectURL(blob);
+              } catch (_) {
+                return url;
+              }
+            }
+            return url;
+          };
+
+          const escapeHtmlSafe = (val) =>
+            String(val ?? '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
+
+          const handleImprimirDanfeA4 = () => {
+            const resolvedUrl = obterPdfBlobOuUrl();
+            if (resolvedUrl) {
+              const win = window.open(resolvedUrl, '_blank');
+              if (win) {
+                win.addEventListener?.('load', () => {
+                  try {
+                    win.focus();
+                    win.print();
+                  } catch (_) {}
+                });
+              } else {
+                showToast('Permita pop-ups no navegador para abrir e imprimir a DANFE.', 'warning');
+              }
+              return;
+            }
+            showToast('PDF oficial não encontrado; use o Cupom 80mm ou reemita a visualização.', 'warning');
+          };
+
+          const handleImprimirCupom80mm = () => {
+            const linhasItensHtml = itensNormalizados.map((it, idx) => `
+              <tr>
+                <td style="padding:3px 0;border-bottom:1px dashed #999;">
+                  <strong>${idx + 1}. ${escapeHtmlSafe(it.nome)}</strong>
+                  ${it.imei ? `<br/><span style="font-size:10px;">IMEI: ${escapeHtmlSafe(it.imei)}</span>` : ''}
+                  <br/><span style="font-size:10px;">${it.qtd} un x R$ ${Number(it.vUnit || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                </td>
+                <td style="padding:3px 0;border-bottom:1px dashed #999;text-align:right;vertical-align:top;font-weight:bold;">
+                  R$ ${Number(it.vTot || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </td>
+              </tr>
+            `).join('');
+
+            const htmlCupom = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>DANFE Simplificado 80mm - NF-e ${escapeHtmlSafe(numeroNfe)}</title>
+  <style>
+    @page { size: 80mm auto; margin: 3mm; }
+    body { font-family: 'Courier New', monospace; width: 74mm; margin: 0 auto; color: #000; font-size: 11px; line-height: 1.3; }
+    .center { text-align: center; }
+    .sep { border-top: 1px dashed #000; margin: 6px 0; }
+    .homolog { border: 1px solid #000; padding: 4px; text-align: center; font-weight: bold; margin: 6px 0; font-size: 10px; }
+    table { width: 100%; border-collapse: collapse; }
+    .chave { font-size: 9.5px; word-break: break-all; letter-spacing: 0.4px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="center">
+    <strong style="font-size:13px;">${escapeHtmlSafe(emitenteNome)}</strong><br/>
+    CNPJ: ${escapeHtmlSafe(emitenteCnpj)}<br/>
+    ${escapeHtmlSafe(emitenteEndereco)}
+  </div>
+  <div class="sep"></div>
+  <div class="center">
+    <strong>DANFE SIMPLIFICADO - NF-e</strong><br/>
+    Nº ${escapeHtmlSafe(numeroNfe)} · Série ${escapeHtmlSafe(serieNfe)} · Emissão: ${escapeHtmlSafe(dataEmissaoFmt)}<br/>
+    Protocolo: ${escapeHtmlSafe(protocoloNfe)}
+  </div>
+  ${!isProducao ? '<div class="homolog">EMITIDA EM AMBIENTE DE HOMOLOGAÇÃO - SEM VALOR FISCAL</div>' : ''}
+  <div class="sep"></div>
+  <div>
+    <strong>DESTINATÁRIO:</strong> ${escapeHtmlSafe(destNome)}<br/>
+    <strong>CPF/CNPJ:</strong> ${escapeHtmlSafe(destDocumento)}<br/>
+    ${destTelefone !== 'Não informado' ? `<strong>TEL:</strong> ${escapeHtmlSafe(destTelefone)}<br/>` : ''}
+  </div>
+  <div class="sep"></div>
+  <table>${linhasItensHtml}</table>
+  <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:bold;margin:6px 0;">
+    <span>VALOR TOTAL</span>
+    <span>R$ ${escapeHtmlSafe(valorTotalFormatado)}</span>
+  </div>
+  <div class="sep"></div>
+  <div class="center">
+    <span style="font-size:9px;">CHAVE DE ACESSO SEFAZ</span><br/>
+    <div class="chave">${escapeHtmlSafe(chaveFormatada)}</div>
+  </div>
+  <script>window.onload = function() { window.focus(); window.print(); };</script>
+</body>
+</html>`;
+
+            const win = window.open('', '_blank', 'width=380,height=640');
+            if (!win) {
+              showToast('Permita pop-ups no navegador para imprimir o Cupom 80mm.', 'warning');
+              return;
+            }
+            win.document.open();
+            win.document.write(htmlCupom);
+            win.document.close();
+          };
+
+          const handleBaixarPdf = () => {
+            const resolvedUrl = obterPdfBlobOuUrl();
+            if (!resolvedUrl) {
+              showToast('PDF da DANFE não disponível para download.', 'warning');
+              return;
+            }
+            const link = document.createElement('a');
+            link.href = resolvedUrl;
+            link.download = `DANFE_${chaveDigitos || numeroNfe || 'NFE'}.pdf`;
+            link.rel = 'noopener noreferrer';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          };
+
+          const handleBaixarXml = async () => {
+            if (baixandoXmlNfe) return;
+            setBaixandoXmlNfe(true);
+            try {
+              let xmlStr = modalNfePdf.xmlConteudo || vendaCtx.nfe_xml_conteudo || null;
+              const xmlDirectUrl = String(modalNfePdf.xmlUrl || vendaCtx.nfe_xml_url || '').trim();
+
+              if (!xmlStr && !xmlDirectUrl && chaveBruta) {
+                const { data: nfRow } = await supabase
+                  .from('notas_fiscais')
+                  .select('xml_conteudo')
+                  .eq('chave_acesso', chaveBruta)
+                  .order('created_at', { ascending: false })
+                  .limit(1)
+                  .maybeSingle();
+                if (nfRow?.xml_conteudo) {
+                  xmlStr = nfRow.xml_conteudo;
+                }
+              }
+
+              if (xmlStr) {
+                const blob = new Blob([xmlStr], { type: 'application/xml;charset=utf-8' });
+                const blobUrl = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = blobUrl;
+                link.download = `NFe_${chaveDigitos || numeroNfe || 'autorizada'}.xml`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+                return;
+              }
+
+              if (xmlDirectUrl && (xmlDirectUrl.startsWith('https://') || xmlDirectUrl.startsWith('http://') || xmlDirectUrl.startsWith('blob:'))) {
+                const link = document.createElement('a');
+                link.href = xmlDirectUrl;
+                link.download = `NFe_${chaveDigitos || numeroNfe || 'autorizada'}.xml`;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                return;
+              }
+
+              showToast('XML desta NF-e não encontrado no banco de dados.', 'warning');
+            } catch (errXml) {
+              console.warn('Erro ao baixar XML da NF-e:', errXml);
+              showToast('Não foi possível baixar o XML desta nota.', 'error');
+            } finally {
+              setBaixandoXmlNfe(false);
+            }
+          };
+
+          const handleEnviarWhatsApp = () => {
+            const foneDigitos = String(destTelefone || '').replace(/\D/g, '');
+            const foneFormatadoWa = foneDigitos.length >= 10
+              ? (foneDigitos.startsWith('55') && foneDigitos.length >= 12 ? foneDigitos : `55${foneDigitos}`)
+              : '';
+
+            const linhasMensagem = [
+              `Olá, *${destNome}*! Seguem os dados da sua Nota Fiscal Eletrônica emitida por *${emitenteNome}*:`,
+              '',
+              `📄 *NF-e Nº:* ${numeroNfe} (Série ${serieNfe})`,
+              `🛍️ *Mercadoria:* ${resumoMercadoria}`,
+              ...(imeisVinculados.length > 0 ? [`📱 *IMEI:* ${imeisVinculados.join(', ')}`] : []),
+              `💰 *Valor Total:* R$ ${valorTotalFormatado}`,
+              `✅ *Protocolo SEFAZ:* ${protocoloNfe}`,
+              `🔑 *Chave de Acesso:* ${chaveDigitos || chaveBruta}`,
+              ...(!isProducao ? ['', '⚠️ _Nota emitida em ambiente de homologação (sem valor fiscal)._'] : [])
+            ].join('\n');
+
+            const waUrl = foneFormatadoWa
+              ? `https://wa.me/${foneFormatadoWa}?text=${encodeURIComponent(linhasMensagem)}`
+              : `https://wa.me/?text=${encodeURIComponent(linhasMensagem)}`;
+
+            window.open(waUrl, '_blank', 'noopener,noreferrer');
+          };
+
+          const handleCopiarChave = async () => {
+            const textoCopiar = chaveDigitos || chaveBruta;
+            if (!textoCopiar) return;
+            try {
+              await navigator.clipboard.writeText(textoCopiar);
+              setChaveNfeCopiada(true);
+              showToast('Chave de acesso copiada!', 'success');
+              setTimeout(() => setChaveNfeCopiada(false), 2500);
+            } catch (_) {
+              showToast('Não foi possível copiar automaticamente.', 'warning');
+            }
+          };
+
+          // Barras ilustrativas determinísticas a partir dos dígitos da chave para a Mini-DANFE
+          const seedBarras = (chaveDigitos || '15261112345678000199550020000009221445565787').padEnd(44, '5');
+          const barrasVisuais = Array.from({ length: 58 }, (_, idx) => {
+            const dig = parseInt(seedBarras[idx % seedBarras.length], 10) || 3;
+            const largura = idx % 7 === 0 ? 2.5 : (dig % 3 === 0 ? 2 : (dig % 2 === 0 ? 1.4 : 0.9));
+            return largura;
+          });
+
+          return (
+            <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-5 animate-fadeIn font-sans">
+              <div className="bg-[#111114] text-zinc-100 border border-white/10 rounded-2xl max-w-5xl w-full max-h-[93vh] shadow-2xl relative animate-scaleIn overflow-hidden flex flex-col">
+
+                {/* Botão Fechar Superior */}
                 <button
                   type="button"
                   onClick={() => setModalNfePdf(null)}
-                  className="w-full sm:w-auto px-6 py-2.5 bg-surface hover:bg-surface-elevated border border-border text-foreground font-bold text-xs rounded-xl transition-all cursor-pointer text-center"
+                  className="absolute right-3.5 top-3.5 z-20 p-1.5 rounded-lg bg-zinc-900/90 border border-white/10 hover:border-red-500/50 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer"
+                  title="Fechar"
                 >
-                  Concluir / Fechar
+                  <X size={16} />
                 </button>
-              </div>
 
+                {/* GRID SPLIT-VIEW 2 COLUNAS */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto lg:overflow-hidden">
+
+                  {/* ==========================================================
+                      COLUNA ESQUERDA: CONTROLES, RESUMO E AÇÕES
+                     ========================================================== */}
+                  <div className="lg:col-span-6 p-5 sm:p-6 space-y-4 flex flex-col justify-between lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-white/10 bg-[#111114]">
+                    <div className="space-y-4">
+                      {/* 1. Cabeçalho + Badge de Ambiente + Linha Número / Série / Protocolo */}
+                      <div className="space-y-2.5 pr-7">
+                        <div className="flex items-start gap-3">
+                          <div className="w-11 h-11 rounded-xl bg-[#10b981]/15 border border-[#10b981]/35 text-[#10b981] flex items-center justify-center shrink-0 shadow-lg shadow-[#10b981]/10">
+                            <CheckCircle2 size={24} />
+                          </div>
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-base sm:text-lg font-extrabold text-white tracking-tight leading-snug">
+                                NF-e Autorizada pela SEFAZ
+                              </h3>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border ${
+                                  isProducao
+                                    ? 'bg-[#10b981]/15 text-[#10b981] border-[#10b981]/40'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                }`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${isProducao ? 'bg-[#10b981]' : 'bg-amber-400'}`} />
+                                {isProducao ? 'PRODUÇÃO' : 'HOMOLOGAÇÃO'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-400 font-mono">
+                              <span>Nº <strong className="text-zinc-100">{numeroNfe}</strong></span>
+                              <span className="text-zinc-600">•</span>
+                              <span>Série <strong className="text-zinc-100">{serieNfe}</strong></span>
+                              <span className="text-zinc-600">•</span>
+                              <span className="truncate">Protocolo <strong className="text-[#10b981]">{protocoloNfe}</strong></span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 2. Cards Compactos: Destinatário e Mercadoria + IMEI + Valor Total */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {/* Card Destinatário */}
+                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3 space-y-1">
+                          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                            <User size={12} className="text-[#7c3aed]" />
+                            <span>Destinatário</span>
+                          </div>
+                          <p className="text-xs font-bold text-white truncate" title={destNome}>
+                            {destNome}
+                          </p>
+                          <p className="text-[11px] font-mono text-zinc-400 truncate">
+                            CPF/CNPJ: <span className="text-zinc-200">{destDocumento}</span>
+                          </p>
+                          <p className="text-[11px] font-mono text-zinc-400 truncate">
+                            Tel: <span className="text-zinc-200">{destTelefone}</span>
+                          </p>
+                        </div>
+
+                        {/* Card Mercadoria + IMEI + Valor Total */}
+                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3 space-y-1 flex flex-col justify-between">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                              <span className="flex items-center gap-1.5">
+                                <Smartphone size={12} className="text-[#10b981]" />
+                                Mercadoria
+                              </span>
+                              <span className="text-zinc-500">{itensNormalizados.reduce((a, b) => a + b.qtd, 0)} un.</span>
+                            </div>
+                            <p className="text-xs font-bold text-white line-clamp-1" title={resumoMercadoria}>
+                              {resumoMercadoria}
+                            </p>
+                            {imeisVinculados.length > 0 ? (
+                              <p className="text-[10.5px] font-mono text-purple-300 bg-[#7c3aed]/15 border border-[#7c3aed]/30 rounded px-1.5 py-0.5 truncate" title={imeisVinculados.join(', ')}>
+                                IMEI: {imeisVinculados[0]}{imeisVinculados.length > 1 ? ` (+${imeisVinculados.length - 1})` : ''}
+                              </p>
+                            ) : (
+                              <p className="text-[10.5px] text-zinc-500 italic">Sem serial/IMEI vinculado</p>
+                            )}
+                          </div>
+                          <div className="pt-1 border-t border-white/5 flex items-baseline justify-between">
+                            <span className="text-[10px] uppercase font-bold text-zinc-400">Valor Total</span>
+                            <span className="text-sm font-black font-mono text-[#10b981]">
+                              R$ {valorTotalFormatado}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 3. Caixa da Chave de Acesso em blocos de 4 dígitos + Botão Copiar */}
+                      <div className="bg-[#17171c] border border-white/10 rounded-xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
+                            <Key size={12} className="text-[#7c3aed]" />
+                            Chave de Acesso (44 dígitos)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopiarChave}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
+                              chaveNfeCopiada
+                                ? 'bg-[#10b981]/20 border-[#10b981]/50 text-[#10b981]'
+                                : 'bg-zinc-900 hover:bg-zinc-800 border-white/10 text-zinc-200'
+                            }`}
+                          >
+                            {chaveNfeCopiada ? (
+                              <>
+                                <Check size={12} /> Copiado!
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={12} /> Copiar
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <div className="bg-[#0b0b0e] border border-white/10 rounded-lg px-3 py-2 font-mono text-[11.5px] sm:text-xs font-bold text-purple-200 tracking-wider leading-relaxed select-all break-words">
+                          {chaveFormatada}
+                        </div>
+                      </div>
+
+                      {/* 4. Botões de Ação Fiscal */}
+                      <div className="space-y-2.5 pt-1">
+                        {/* Ação Primária: Imprimir DANFE A4 (Roxo Sólido #7c3aed) + Cupom 80mm */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={handleImprimirDanfeA4}
+                            className="w-full py-2.5 px-4 bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs rounded-xl transition-all shadow-lg shadow-[#7c3aed]/25 flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <Printer size={15} /> Imprimir DANFE A4
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleImprimirCupom80mm}
+                            className="w-full py-2.5 px-4 bg-[#17171c] hover:bg-zinc-800 border border-white/15 text-zinc-100 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <FileText size={15} className="text-[#7c3aed]" /> Cupom 80mm
+                          </button>
+                        </div>
+
+                        {/* Ações Secundárias: Baixar PDF, Baixar XML e Enviar WhatsApp */}
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={handleBaixarPdf}
+                            className="py-2.5 px-2.5 bg-[#17171c] hover:bg-zinc-800 border border-white/10 text-zinc-200 font-bold text-[11px] rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Download size={14} className="text-[#7c3aed]" /> Baixar PDF
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleBaixarXml}
+                            disabled={baixandoXmlNfe}
+                            className="py-2.5 px-2.5 bg-[#17171c] hover:bg-zinc-800 disabled:opacity-50 border border-white/10 text-zinc-200 font-bold text-[11px] rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            {baixandoXmlNfe ? (
+                              <Loader2 size={14} className="animate-spin text-purple-400" />
+                            ) : (
+                              <FileCode size={14} className="text-purple-400" />
+                            )}
+                            <span>Baixar XML</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleEnviarWhatsApp}
+                            className="py-2.5 px-2.5 bg-[#10b981]/15 hover:bg-[#10b981]/25 border border-[#10b981]/40 text-[#10b981] font-bold text-[11px] rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageCircle size={14} /> Enviar WhatsApp
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Rodapé da Coluna Esquerda */}
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-zinc-500">
+                        Modelo 55 · SEFAZ-{emitenteEndereco?.slice(-2)?.toUpperCase() === 'PA' ? 'PA' : 'SVRS'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setModalNfePdf(null)}
+                        className="px-4 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        Concluir
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* ==========================================================
+                      COLUNA DIREITA: MINI-DANFE VISUAL (CONFERÊNCIA PRÉ-IMPRESSÃO)
+                     ========================================================== */}
+                  <div className="lg:col-span-6 bg-[#0b0b0e] p-4 sm:p-5 flex flex-col items-center justify-center lg:overflow-y-auto relative">
+                    <div className="w-full max-w-[440px] space-y-2">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-zinc-400 px-1">
+                        <span className="flex items-center gap-1.5">
+                          <Eye size={12} className="text-[#7c3aed]" />
+                          Mini-DANFE Visual (Conferência)
+                        </span>
+                        <span className="font-mono text-zinc-500">Folha 1/1 · A4</span>
+                      </div>
+
+                      {/* FOLHA BRANCA TÉCNICA DA MINI-DANFE */}
+                      <div className="bg-white text-zinc-900 rounded-lg shadow-2xl border border-zinc-300 p-3.5 text-[9.5px] leading-tight font-sans relative overflow-hidden">
+
+                        {/* Marca d'Água Diagonal quando Homologação */}
+                        {!isProducao && (
+                          <div className="pointer-events-none select-none absolute inset-0 z-10 flex items-center justify-center">
+                            <div className="-rotate-[28deg] border-[3px] border-red-600/25 px-4 py-1.5 rounded text-red-600/25 font-black text-xl sm:text-2xl tracking-[0.18em] uppercase whitespace-nowrap">
+                              SEM VALOR FISCAL
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Canhoto de Recebimento */}
+                        <div className="grid grid-cols-12 border border-zinc-800 mb-1.5">
+                          <div className="col-span-9 p-1.5 border-r border-zinc-800">
+                            <div className="text-[7px] font-bold uppercase text-zinc-600">
+                              RECEBEMOS DE {emitenteNome.toUpperCase()} OS PRODUTOS CONSTANTES DA NOTA FISCAL INDICADA AO LADO
+                            </div>
+                            <div className="grid grid-cols-2 gap-1 mt-1.5 pt-1 border-t border-zinc-400 text-[7px] text-zinc-600">
+                              <span>DATA DE RECEBIMENTO</span>
+                              <span>IDENTIFICAÇÃO E ASSINATURA DO RECEBEDOR</span>
+                            </div>
+                          </div>
+                          <div className="col-span-3 p-1.5 flex flex-col items-center justify-center text-center bg-zinc-50">
+                            <span className="font-black text-[9px]">NF-e</span>
+                            <span className="font-mono font-bold text-[8.5px]">Nº {numeroNfe}</span>
+                            <span className="font-mono text-[7.5px]">SÉRIE {serieNfe}</span>
+                          </div>
+                        </div>
+
+                        <div className="border-t border-dashed border-zinc-500 my-1.5" />
+
+                        {/* Bloco Principal: Emitente | DANFE | Código de Barras & Chave */}
+                        <div className="grid grid-cols-12 border border-zinc-800">
+                          {/* Emitente (Monkey Shop) */}
+                          <div className="col-span-5 p-2 border-r border-zinc-800 flex flex-col justify-between">
+                            <div>
+                              <div className="text-[7px] uppercase font-bold text-zinc-500">Identificação do Emitente</div>
+                              <div className="font-black text-[11px] text-zinc-950 uppercase leading-snug mt-0.5">
+                                {emitenteNome}
+                              </div>
+                              <div className="text-[8px] text-zinc-700 mt-0.5 leading-snug line-clamp-2">
+                                {emitenteEndereco}
+                              </div>
+                            </div>
+                            <div className="mt-1.5 pt-1 border-t border-zinc-300 font-mono text-[8px] text-zinc-800">
+                              <div><strong>CNPJ:</strong> {emitenteCnpj}</div>
+                              {emitenteTelefone && <div><strong>FONE:</strong> {emitenteTelefone}</div>}
+                            </div>
+                          </div>
+
+                          {/* Centro DANFE */}
+                          <div className="col-span-2 p-1.5 border-r border-zinc-800 flex flex-col items-center justify-between text-center bg-zinc-50/70">
+                            <div>
+                              <div className="font-black text-[11px] tracking-tight text-zinc-950">DANFE</div>
+                              <div className="text-[6.5px] leading-tight text-zinc-600">
+                                Documento Auxiliar da Nota Fiscal Eletrônica
+                              </div>
+                            </div>
+                            <div className="w-full flex items-center justify-between px-1 py-0.5 border border-zinc-700 text-[7px] font-bold my-1">
+                              <span className="text-left leading-tight">0-ENTRADA<br />1-SAÍDA</span>
+                              <span className="border border-zinc-800 px-1 py-0.5 font-mono text-[8.5px] bg-white">1</span>
+                            </div>
+                            <div className="font-mono text-[8px] font-bold text-zinc-900 leading-tight">
+                              <div>Nº {numeroNfe}</div>
+                              <div>SÉRIE {serieNfe}</div>
+                            </div>
+                          </div>
+
+                          {/* Código de Barras Ilustrativo + Chave */}
+                          <div className="col-span-5 p-1.5 flex flex-col justify-between">
+                            {/* Código de Barras 1D SVG */}
+                            <div className="border border-zinc-300 bg-white px-1.5 py-1 flex items-center justify-center">
+                              <svg viewBox="0 0 180 28" className="w-full h-6" preserveAspectRatio="none" aria-label="Código de barras ilustrativo da NF-e">
+                                {(() => {
+                                  let cursorX = 2;
+                                  return barrasVisuais.map((w, idx) => {
+                                    const x = cursorX;
+                                    cursorX += w + (idx % 3 === 0 ? 1.6 : 1.1);
+                                    if (x > 176) return null;
+                                    return <rect key={idx} x={x} y="1" width={w} height="26" fill="#111827" />;
+                                  });
+                                })()}
+                              </svg>
+                            </div>
+
+                            <div className="mt-1">
+                              <div className="text-[6.5px] font-bold uppercase text-zinc-500">Chave de Acesso</div>
+                              <div className="font-mono font-bold text-[7.3px] text-zinc-900 tracking-tight leading-snug break-words">
+                                {chaveFormatada}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Natureza da Operação + Protocolo */}
+                        <div className="grid grid-cols-12 border-x border-b border-zinc-800">
+                          <div className="col-span-7 p-1.5 border-r border-zinc-800">
+                            <div className="text-[6.5px] font-bold uppercase text-zinc-500">Natureza da Operação</div>
+                            <div className="font-bold text-[8.5px] text-zinc-900 truncate">VENDA DE MERCADORIA</div>
+                          </div>
+                          <div className="col-span-5 p-1.5 bg-emerald-50/50">
+                            <div className="text-[6.5px] font-bold uppercase text-zinc-500">Protocolo de Autorização</div>
+                            <div className="font-mono font-bold text-[8px] text-zinc-900 truncate">
+                              {protocoloNfe} · {dataEmissaoFmt}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Destinatário / Remetente */}
+                        <div className="mt-1.5">
+                          <div className="text-[7px] font-black uppercase tracking-wider text-zinc-700 mb-0.5">
+                            Destinatário / Remetente
+                          </div>
+                          <div className="border border-zinc-800">
+                            <div className="grid grid-cols-12 border-b border-zinc-800">
+                              <div className="col-span-8 p-1.5 border-r border-zinc-800">
+                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">Nome / Razão Social</div>
+                                <div className="font-bold text-[9px] text-zinc-950 truncate">{destNome}</div>
+                              </div>
+                              <div className="col-span-4 p-1.5">
+                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">CPF / CNPJ</div>
+                                <div className="font-mono font-bold text-[8.5px] text-zinc-900 truncate">{destDocumento}</div>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-12">
+                              <div className="col-span-8 p-1.5 border-r border-zinc-800">
+                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">Endereço / Município</div>
+                                <div className="text-[8px] text-zinc-800 truncate">{destEnderecoLinha}</div>
+                              </div>
+                              <div className="col-span-4 p-1.5">
+                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">Fone / Emissão</div>
+                                <div className="font-mono text-[8px] text-zinc-800 truncate">{destTelefone}</div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Cálculo do Imposto / Totais */}
+                        <div className="mt-1.5">
+                          <div className="text-[7px] font-black uppercase tracking-wider text-zinc-700 mb-0.5">
+                            Resumo de Valores Fiscais
+                          </div>
+                          <div className="grid grid-cols-12 border border-zinc-800 bg-zinc-50">
+                            <div className="col-span-4 p-1.5 border-r border-zinc-800">
+                              <div className="text-[6.5px] font-bold uppercase text-zinc-500">Base Cálc. ICMS</div>
+                              <div className="font-mono text-[8.5px] text-zinc-800">R$ 0,00</div>
+                            </div>
+                            <div className="col-span-4 p-1.5 border-r border-zinc-800">
+                              <div className="text-[6.5px] font-bold uppercase text-zinc-500">Valor Produtos</div>
+                              <div className="font-mono font-bold text-[8.5px] text-zinc-900">R$ {valorTotalFormatado}</div>
+                            </div>
+                            <div className="col-span-4 p-1.5 bg-emerald-50">
+                              <div className="text-[6.5px] font-bold uppercase text-emerald-900">Valor Total da Nota</div>
+                              <div className="font-mono font-black text-[9.5px] text-zinc-950">R$ {valorTotalFormatado}</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Dados dos Produtos / Serviços */}
+                        <div className="mt-1.5">
+                          <div className="text-[7px] font-black uppercase tracking-wider text-zinc-700 mb-0.5">
+                            Dados dos Produtos / Serviços
+                          </div>
+                          <div className="border border-zinc-800 overflow-hidden">
+                            <table className="w-full border-collapse text-left">
+                              <thead>
+                                <tr className="bg-zinc-100 border-b border-zinc-800 text-[7px] font-black uppercase text-zinc-700">
+                                  <th className="py-1 px-1.5 border-r border-zinc-400 w-10">CÓD</th>
+                                  <th className="py-1 px-1.5 border-r border-zinc-400">DESCRIÇÃO DO PRODUTO / IMEI</th>
+                                  <th className="py-1 px-1 border-r border-zinc-400 text-center w-8">QTD</th>
+                                  <th className="py-1 px-1.5 text-right w-20">V. TOTAL</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-zinc-300 text-[8px]">
+                                {itensNormalizados.slice(0, 4).map((it, idx) => (
+                                  <tr key={idx}>
+                                    <td className="py-1.5 px-1.5 border-r border-zinc-300 font-mono text-[7.5px] text-zinc-700 align-top">
+                                      {it.codigo}
+                                    </td>
+                                    <td className="py-1.5 px-1.5 border-r border-zinc-300 align-top">
+                                      <div className="font-bold text-zinc-950 leading-tight">{it.nome}</div>
+                                      {it.imei && (
+                                        <div className="font-mono text-[7.5px] font-bold text-zinc-700 mt-0.5">
+                                          IMEI/SERIAL: {it.imei}
+                                        </div>
+                                      )}
+                                      <div className="font-mono text-[6.8px] text-zinc-500">
+                                        NCM {it.ncm} · CFOP {it.cfop}
+                                      </div>
+                                    </td>
+                                    <td className="py-1.5 px-1 border-r border-zinc-300 text-center font-mono align-top">
+                                      {it.qtd}
+                                    </td>
+                                    <td className="py-1.5 px-1.5 text-right font-mono font-bold text-zinc-950 align-top whitespace-nowrap">
+                                      R$ {Number(it.vTot || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                    </td>
+                                  </tr>
+                                ))}
+                                {itensNormalizados.length > 4 && (
+                                  <tr>
+                                    <td colSpan={4} className="py-1 px-1.5 text-center text-[7.5px] italic text-zinc-500">
+                                      + {itensNormalizados.length - 4} item(ns) adicional(is) na DANFE completa
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* Dados Adicionais */}
+                        <div className="mt-1.5 border border-zinc-800 p-1.5 bg-zinc-50/60">
+                          <div className="text-[6.5px] font-bold uppercase text-zinc-500">Dados Adicionais / Informações Complementares</div>
+                          <div className="text-[7.5px] text-zinc-700 leading-snug">
+                            Documento emitido por ME ou EPP optante pelo Simples Nacional.
+                            {imeisVinculados.length > 0 ? ` Aparelho(s) IMEI: ${imeisVinculados.join(', ')}.` : ''}
+                          </div>
+                        </div>
+
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* MODAL ESTOQUE GLOBAL */}
         {estoqueGlobalModalOpen && estoqueGlobalProduto && (
