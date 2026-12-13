@@ -81,35 +81,65 @@ const safeFetchJson = async (url, options = {}) => {
 };
 
 
-// Motor de Elegibilidade de Crédito (Boleto exige Celular Android e proíbe iPhone/Apple ou apenas Acessórios)
+// Motor de Elegibilidade de Crédito (Boleto exige Celular/Smartphone Android e proíbe tablets, consoles, acessórios e iPhone/Apple)
 const verificarElegibilidadeBoleto = (carrinho) => {
   if (!carrinho || carrinho.length === 0) return false;
 
-  let contemAndroid = false;
+  const normalizar = (str) =>
+    String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+  let contemSmartphoneElegivel = false;
   let contemIphone = false;
+
+  const termosExcluidos = [
+    'tablet', 'ipad', 'galaxy tab', 'tab a', 'tab s',
+    'console', 'playstation', 'ps3', 'ps4', 'ps5', 'xbox', 'nintendo', 'switch',
+    'acessorio', 'capa', 'capinha', 'pelicula', 'cabo', 'carregador', 'fonte',
+    'fone', 'headset', 'earbud', 'airpod', 'smartwatch', 'relogio', 'caixa de som', 'notebook'
+  ];
 
   carrinho.forEach(item => {
     const prod = item.produto || item;
-    const nome = (prod.nome || item.nome || "").toLowerCase();
-    const categoria = (prod.categoria || item.categoria || prod.tipo || item.tipo || "").toLowerCase();
-    const tipo = (prod.tipo || item.tipo || "").toLowerCase();
+    const nome = normalizar(prod.nome || item.nome);
+    const categoria = normalizar(
+      prod.categoria ||
+      item.categoria ||
+      prod.categorias?.nome ||
+      item.categorias?.nome ||
+      prod.categoria_nome ||
+      item.categoria_nome ||
+      prod.tipo ||
+      item.tipo
+    );
+    const tipo = normalizar(prod.tipo || item.tipo);
 
-    // Trava 1: Se achar QUALQUER iPhone/Apple/iPad/Macbook, contamina o carrinho (Bloqueio)
+    // Trava 1: Se achar qualquer iPhone/Apple/iPad/Macbook, bloqueia o boleto
     if (nome.includes('iphone') || nome.includes('apple') || nome.includes('ipad') || nome.includes('macbook') || categoria.includes('ios') || categoria.includes('apple')) {
       contemIphone = true;
     }
 
-    // Gatilho: Se achar um celular/smartphone que NÃO seja Apple, libera a flag
-    const isCelular = (categoria.includes('celular') || categoria.includes('smartphone') || categoria.includes('android') || tipo.includes('celular')) && !nome.includes('iphone') && !nome.includes('apple');
+    const ehItemExcluido = termosExcluidos.some(termo => categoria.includes(termo) || nome.includes(termo) || tipo.includes(termo));
 
-    if (isCelular) {
-      contemAndroid = true;
+    // Gatilho: Categoria CELULARES ou SMARTPHONES (ou tipo celular/android), desde que não seja tablet, console, acessório ou Apple
+    const ehCategoriaCelular =
+      categoria === 'celulares' ||
+      categoria === 'smartphones' ||
+      categoria.includes('celular') ||
+      categoria.includes('smartphone') ||
+      categoria.includes('android') ||
+      tipo.includes('celular') ||
+      tipo.includes('smartphone');
+
+    if (ehCategoriaCelular && !ehItemExcluido && !nome.includes('iphone') && !nome.includes('apple')) {
+      contemSmartphoneElegivel = true;
     }
   });
 
-  // A Regra de Ouro: Para ter boleto, PRECISA ter um Android e NÃO PODE ter iPhone.
-  // (Se tiver apenas acessórios, contemAndroid será falso, e o boleto não aparece).
-  return contemAndroid && !contemIphone;
+  return contemSmartphoneElegivel && !contemIphone;
 };
 
 // Utilitário universal para calcular a idade a partir de strings 'YYYY-MM-DD' ou 'DD/MM/AAAA'
@@ -1770,6 +1800,22 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       setPdvTrocaValor('');
     }
   }, [temIphoneNoCarrinho, pdvUsadoList.length, pdvListaPagamentos, pdvNovoMetodo, pdvMetodoPagamento]);
+
+  // Se o carrinho deixar de ser elegível para Boleto (ex: remoção do smartphone, restando apenas tablet/acessório), bloqueia/reseta Boleto
+  useEffect(() => {
+    const elegivel = verificarElegibilidadeBoleto(pdvCart);
+    if (!elegivel) {
+      if (pdvNovoMetodo === 'boleto') {
+        setPdvNovoMetodo('pix');
+      }
+      if (pdvMetodoPagamento === 'boleto') {
+        setPdvMetodoPagamento('pix');
+      }
+      if (pdvListaPagamentos.some(p => p.metodo === 'boleto')) {
+        setPdvListaPagamentos(prev => prev.filter(p => p.metodo !== 'boleto'));
+      }
+    }
+  }, [pdvCart, pdvListaPagamentos, pdvNovoMetodo, pdvMetodoPagamento]);
 
   // Estado para visualização de comprovante em Modal (Gerente)
   const [modalComprovante, setModalComprovante] = useState(null);
@@ -21339,9 +21385,8 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
 
                     if (pdvNovoMetodo === 'boleto') {
                       if (!verificarElegibilidadeBoleto(pdvCart)) {
-                        const msgBloqueio = '❌ A forma de pagamento BOLETO exige a presença de um celular Android no carrinho e proíbe iPhones/Apple ou apenas acessórios.';
+                        const msgBloqueio = 'Pagamento via Boleto disponível apenas para smartphones.';
                         showToast(msgBloqueio, 'error');
-                        alert(msgBloqueio);
                         return;
                       }
 
@@ -21525,43 +21570,55 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                               { value: 'cartao_debito', label: '💳 Débito' },
                               { value: 'dinheiro', label: '💵 Dinheiro' },
                               { value: 'CREDI_SHOP', label: '💳 CREDI SHOP' },
-                              ...(eElegivelBoleto ? [{ value: 'boleto', label: '📄 Boleto' }] : []),
+                              { value: 'boleto', label: '📄 Boleto', disabled: !eElegivelBoleto },
                               ...(temIphoneNoCarrinho ? [{ value: 'troca', label: '📱 ENTRADA DE APARELHO' }] : [])
                             ];
 
                             return (
-                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                {metodosDisponiveis.map((m) => (
-                                  <button
-                                    key={m.value}
-                                    type="button"
-                                    onClick={() => {
-                                      setPdvNovoMetodo(m.value);
-                                      setPdvMetodoPagamento(m.value);
-                                      if (m.value === 'cartao_debito' || (m.value !== 'cartao_credito' && m.value !== 'CREDI_SHOP')) {
-                                        setPdvNovoParcelas(1);
-                                        setPdvCartaoParcelas(1);
-                                      }
-                                      if (m.value === 'cartao_credito' || m.value === 'cartao' || m.value === 'CREDI_SHOP') {
-                                        setPdvCartaoParcelas(pdvNovoParcelas || 1);
-                                      }
-                                      if (m.value === 'troca') {
-                                        const totalUsadosCadastrados = pdvUsadoList.reduce((acc, u) => acc + (Number(u.valor) || 0), 0);
-                                        if (totalUsadosCadastrados > 0) {
-                                          setPdvTrocaValor(totalUsadosCadastrados.toFixed(2));
-                                        } else if ((!pdvTrocaValor || parseFloat(pdvTrocaValor) === 0) && faltaPagar > 0) {
-                                          setPdvTrocaValor(faltaPagar.toFixed(2));
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                  {metodosDisponiveis.map((m) => (
+                                    <button
+                                      key={m.value}
+                                      type="button"
+                                      disabled={Boolean(m.disabled)}
+                                      title={m.disabled ? 'Pagamento via Boleto disponível apenas para smartphones.' : undefined}
+                                      onClick={() => {
+                                        if (m.disabled) return;
+                                        setPdvNovoMetodo(m.value);
+                                        setPdvMetodoPagamento(m.value);
+                                        if (m.value === 'cartao_debito' || (m.value !== 'cartao_credito' && m.value !== 'CREDI_SHOP')) {
+                                          setPdvNovoParcelas(1);
+                                          setPdvCartaoParcelas(1);
                                         }
-                                      }
-                                    }}
-                                    className={`py-2 px-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all border ${pdvNovoMetodo === m.value
-                                      ? 'bg-primary text-primary-foreground border-primary shadow-md'
-                                      : 'bg-surface text-foreground-muted border-border hover:text-foreground hover:bg-surface-elevated'
-                                      }`}
-                                  >
-                                    {m.label}
-                                  </button>
-                                ))}
+                                        if (m.value === 'cartao_credito' || m.value === 'cartao' || m.value === 'CREDI_SHOP') {
+                                          setPdvCartaoParcelas(pdvNovoParcelas || 1);
+                                        }
+                                        if (m.value === 'troca') {
+                                          const totalUsadosCadastrados = pdvUsadoList.reduce((acc, u) => acc + (Number(u.valor) || 0), 0);
+                                          if (totalUsadosCadastrados > 0) {
+                                            setPdvTrocaValor(totalUsadosCadastrados.toFixed(2));
+                                          } else if ((!pdvTrocaValor || parseFloat(pdvTrocaValor) === 0) && faltaPagar > 0) {
+                                            setPdvTrocaValor(faltaPagar.toFixed(2));
+                                          }
+                                        }
+                                      }}
+                                      className={`py-2 px-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all border ${m.disabled
+                                        ? 'bg-surface/40 text-foreground-muted/40 border-border/40 opacity-50 cursor-not-allowed'
+                                        : pdvNovoMetodo === m.value
+                                          ? 'bg-primary text-primary-foreground border-primary shadow-md'
+                                          : 'bg-surface text-foreground-muted border-border hover:text-foreground hover:bg-surface-elevated'
+                                        }`}
+                                    >
+                                      {m.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                {!eElegivelBoleto && pdvCart.length > 0 && (
+                                  <p className="text-[11px] text-amber-400/90 bg-amber-950/20 border border-amber-800/30 rounded-lg px-2.5 py-1.5 font-medium">
+                                    Pagamento via Boleto disponível apenas para smartphones.
+                                  </p>
+                                )}
                               </div>
                             );
                           })()}
