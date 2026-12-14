@@ -339,3 +339,98 @@ html.light * {
   scrollbar-color: #D1D5DB #F8F9FA;
   scrollbar-width: thin;
 }
+
+/* ==========================================================================
+   ANIMAÇÕES GPU-ACCELERATED DO MODAL DE RECIBO (BOBINA 80MM & POUSO 3D A4)
+   ========================================================================== */
+@keyframes thermalRollOut {
+  0% {
+    transform: translate3d(0, -52%, 0);
+    opacity: 0.92;
+  }
+  34% {
+    transform: translate3d(0, -24%, 0);
+    opacity: 1;
+  }
+  52% {
+    transform: translate3d(0, -15%, 0);
+  }
+  74% {
+    transform: translate3d(0, -5%, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.thermal-paper-anim {
+  will-change: transform;
+  animation: thermalRollOut 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes a4Landing3D {
+  0% {
+    opacity: 0;
+    transform: perspective(1200px) rotateX(15deg) translate3d(0, -34px, -60px) scale(0.95);
+  }
+  68% {
+    opacity: 1;
+    transform: perspective(1200px) rotateX(-1.2deg) translate3d(0, 3px, 0) scale(1.004);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1200px) rotateX(0deg) translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.a4-sheet-anim {
+  transform-origin: top center;
+  will-change: transform, opacity;
+  animation: a4Landing3D 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes laserScanSweep {
+  0% {
+    top: -3%;
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.95;
+  }
+  84% {
+    opacity: 0.85;
+  }
+  100% {
+    top: 102%;
+    opacity: 0;
+  }
+}
+
+.laser-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, rgba(124, 58, 237, 0) 0%, #7c3aed 22%, #10b981 50%, #7c3aed 78%, rgba(124, 58, 237, 0) 100%);
+  box-shadow: 0 0 16px 3px rgba(16, 185, 129, 0.45), 0 0 28px 6px rgba(124, 58, 237, 0.35);
+  pointer-events: none;
+  z-index: 30;
+  animation: laserScanSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) 0.16s 1 forwards;
+  opacity: 0;
+}
+
+@media print {
+  .thermal-paper-anim,
+  .a4-sheet-anim {
+    animation: none !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  .laser-scan-beam,
+  .torn-edge-svg,
+  .printer-nozzle-header {
+    display: none !important;
+  }
+}

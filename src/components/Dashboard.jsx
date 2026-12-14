@@ -1018,9 +1018,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   const [selectedFaturasCompany, setSelectedFaturasCompany] = useState(null);
   const [companyFaturas, setCompanyFaturas] = useState([]);
   const [isFiscalLoading, setIsFiscalLoading] = useState(false);
-  const [modalNfePdf, setModalNfePdf] = useState(null); // { chave, pdfUrl, xmlUrl, xmlConteudo, numero, serie, protocolo, ambiente, reciboDados }
-  const [chaveNfeCopiada, setChaveNfeCopiada] = useState(false);
-  const [baixandoXmlNfe, setBaixandoXmlNfe] = useState(false);
+  const [modalNfePdf, setModalNfePdf] = useState(null); // { chave, pdfUrl }
   const [nfeAjusteNumeracaoAberto, setNfeAjusteNumeracaoAberto] = useState(false);
   const [nfeSerieAjuste, setNfeSerieAjuste] = useState('');
   const [nfeNumeroAjuste, setNfeNumeroAjuste] = useState('');
@@ -1713,6 +1711,17 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   const [pdvReciboDados, setPdvReciboDados] = useState(null);
   const [tipoReciboAtual, setTipoReciboAtual] = useState('DETALHADO'); // 'AVISTA' | 'DETALHADO'
   const [formatoImpressao, setFormatoImpressao] = useState('termica'); // 'termica' | 'a4'
+  const [estiloBobinaRecibo, setEstiloBobinaRecibo] = useState('creme'); // 'branco' | 'creme' | 'dark'
+  const [reciboAnimKey, setReciboAnimKey] = useState(0);
+  const [a4AnimKey, setA4AnimKey] = useState(0);
+  const [reciboChipCopiado, setReciboChipCopiado] = useState('');
+  const [vincularClienteReciboAberto, setVincularClienteReciboAberto] = useState(false);
+  const [modoNovoCliRecibo, setModoNovoCliRecibo] = useState(false);
+  const [buscaClienteRecibo, setBuscaClienteRecibo] = useState('');
+  const [novoCliReciboNome, setNovoCliReciboNome] = useState('');
+  const [novoCliReciboDoc, setNovoCliReciboDoc] = useState('');
+  const [novoCliReciboTel, setNovoCliReciboTel] = useState('');
+  const [salvandoVinculoCliRecibo, setSalvandoVinculoCliRecibo] = useState(false);
   const [modalSucessoVenda, setModalSucessoVenda] = useState(null); // { venda, dadosRecibo }
   const [modalEscolhaRecibo, setModalEscolhaRecibo] = useState(null); // venda a reimprimir
   const [isImageLoaded, setIsImageLoaded] = useState(false);
@@ -3048,7 +3057,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           try {
             const { data: nfeExistente } = await supabase
               .from('notas_fiscais')
-              .select('id, numero_nfe, serie, chave_acesso, protocolo_autorizacao, danfe_pdf_url, xml_conteudo, status')
+              .select('id, numero_nfe, serie, chave_acesso, danfe_pdf_url, status')
               .eq('venda_id', pdvReciboDados.venda_id)
               .in('status', ['AUTORIZADA', 'EMITIDA'])
               .order('created_at', { ascending: false })
@@ -3078,9 +3087,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                 nfe_id: nfeJaEmitida.chave_acesso || prev.nfe_id,
                 nfe_numero: nfeJaEmitida.numero_nfe || prev.nfe_numero,
                 nfe_serie: nfeJaEmitida.serie || prev.nfe_serie,
-                nfe_protocolo: nfeJaEmitida.protocolo_autorizacao || prev.nfe_protocolo,
-                nfe_pdf_url: nfeJaEmitida.danfe_pdf_url || prev.nfe_pdf_url,
-                nfe_xml_conteudo: nfeJaEmitida.xml_conteudo || prev.nfe_xml_conteudo
+                nfe_pdf_url: nfeJaEmitida.danfe_pdf_url || prev.nfe_pdf_url
               } : {})
             };
           });
@@ -6844,37 +6851,20 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       }
 
       const pdfUrl = data.pdf_url;
-      const ambEmitido = Number(fiscalAmbiente || 2);
-      const reciboAtualizado = {
-        ...reciboDados,
-        nfe_id: data.chave_acesso,
-        nfe_numero: data.numero_nfe || reciboDados?.nfe_numero,
-        nfe_serie: data.serie || reciboDados?.nfe_serie,
-        nfe_protocolo: data.protocolo || reciboDados?.nfe_protocolo,
-        nfe_pdf_url: pdfUrl,
-        nfe_xml_url: data.xml_url || reciboDados?.nfe_xml_url || null,
-        nfe_xml_conteudo: data.xml_conteudo || reciboDados?.nfe_xml_conteudo || null,
-        nfe_ambiente: ambEmitido,
-        nfe_status: 'EMITIDA'
-      };
       setPdvReciboDados(prev => ({
-        ...(prev || {}),
-        ...reciboAtualizado
+        ...prev,
+        nfe_id: data.chave_acesso,
+        nfe_numero: data.numero_nfe || prev?.nfe_numero,
+        nfe_serie: data.serie || prev?.nfe_serie,
+        nfe_pdf_url: pdfUrl,
+        nfe_status: 'EMITIDA'
       }));
       setNfeAjusteNumeracaoAberto(false);
-      setChaveNfeCopiada(false);
 
-      // Abrir Modal Split-View de confirmação da NF-e com resumo + Mini-DANFE
+      // Abrir Modal amigável com opção para visualizar e baixar o PDF da Nota Fiscal
       setModalNfePdf({
         chave: data.chave_acesso,
-        pdfUrl: pdfUrl,
-        xmlUrl: data.xml_url || null,
-        xmlConteudo: data.xml_conteudo || null,
-        numero: data.numero_nfe,
-        serie: data.serie,
-        protocolo: data.protocolo || null,
-        ambiente: ambEmitido,
-        reciboDados: reciboAtualizado
+        pdfUrl: pdfUrl
       });
 
     } catch (err) {
@@ -18135,7 +18125,11 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     }
 
     dados.tipo_recibo = tipo;
+    dados.is_segunda_via = Boolean(dados.is_segunda_via);
     setTipoReciboAtual(tipo);
+    setFormatoImpressao('termica');
+    setVincularClienteReciboAberto(false);
+    setReciboAnimKey(prev => prev + 1);
     setHasPrinted(false);
     setPdvReciboDados(dados);
     setPdvReciboAtivo(true);
@@ -18463,6 +18457,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       venda_id: venda.id,
       filial_id: venda.filial_id || activeFilialId,
       tipo_recibo: tipo,
+      is_segunda_via: true,
       data: venda.created_at || new Date().toISOString(),
       vendedor_nome: vendedorNome,
       filial_nome: filialNome,
@@ -18530,6 +18525,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
     };
 
     setTipoReciboAtual(tipo);
+    setFormatoImpressao('termica');
+    setVincularClienteReciboAberto(false);
+    setReciboAnimKey(prev => prev + 1);
     setHasPrinted(false);
     setPdvReciboDados(dadosRecibo);
     setPdvReciboAtivo(true);
@@ -32062,9 +32060,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         )}
 
 
-        {/* MODAL DE RECIBO DE VENDA CONSOLIDADO (TÉRMICA 80MM VS RELATÓRIO A4) */}
+        {/* MODAL DE RECIBO DE VENDA SPLIT-VIEW (BOBINA 80MM COM RASGO ORGÂNICO + PAINEL DE CONTROLE + A4 3D LASER) */}
         {pdvReciboAtivo && pdvReciboDados && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto animate-fadeIn print:static print:h-auto print:min-h-0 print:p-0 print:m-0 print:bg-transparent print:overflow-visible">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-5 overflow-y-auto animate-fadeIn print:static print:h-auto print:min-h-0 print:p-0 print:m-0 print:bg-transparent print:overflow-visible font-sans">
             {/* Injeção Dinâmica de @page para Precisão Milimétrica do Navegador */}
             <style dangerouslySetInnerHTML={{
               __html: formatoImpressao === 'a4'
@@ -32073,57 +32071,8 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
             }} />
 
             <div
-              id="area-cupom-impressao"
-              className={`w-full space-y-6 print:space-y-2 relative shadow-2xl print:static print:m-0 print:p-0 print:w-full print:max-w-none print:shadow-none print:break-before-avoid print:border-none print:bg-white print:text-black print:overflow-visible print:h-auto print:min-h-0 transition-all ${formatoImpressao === 'a4'
-                ? 'max-w-4xl modo-a4 bg-white text-black border border-zinc-300 rounded-2xl p-6 sm:p-8 print:p-2'
-                : 'max-w-md modo-termica bg-card text-card-foreground border border-border rounded-2xl p-6'
-                }`}
+              className={`w-full ${formatoImpressao === 'a4' ? 'max-w-6xl' : 'max-w-5xl'} bg-[#111114] text-zinc-100 border border-white/10 rounded-2xl shadow-2xl overflow-hidden max-h-[94vh] flex flex-col relative transition-all print:static print:max-w-none print:max-h-none print:bg-white print:text-black print:border-none print:shadow-none print:rounded-none print:overflow-visible`}
             >
-              {/* Barra Superior de Seleção de Formato e Fechar (Apenas na Tela) */}
-              <div className="flex items-center justify-between pb-3 border-b border-border/60 print:hidden gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className={`text-xs font-semibold ${formatoImpressao === 'a4' ? 'text-zinc-600' : 'text-muted-foreground'}`}>
-                    Modelo de Impressão:
-                  </span>
-                  <div className={`inline-flex p-1 rounded-xl border ${formatoImpressao === 'a4' ? 'bg-zinc-100 border-zinc-300' : 'bg-surface-elevated border-border'}`}>
-                    <button
-                      type="button"
-                      onClick={() => setFormatoImpressao('termica')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${formatoImpressao === 'termica'
-                        ? 'bg-zinc-800 text-white shadow-sm'
-                        : 'text-zinc-600 hover:text-black'
-                        }`}
-                    >
-                      <Printer size={13} />
-                      Térmica (80mm)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormatoImpressao('a4')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${formatoImpressao === 'a4'
-                        ? 'bg-[#6A0DAD] text-white shadow-sm'
-                        : 'text-zinc-600 hover:text-black'
-                        }`}
-                    >
-                      <FileText size={13} />
-                      Relatório / Termo (A4)
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setPdvReciboAtivo(false)}
-                  className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${formatoImpressao === 'a4'
-                    ? 'bg-zinc-100 border-zinc-300 hover:border-red-500 text-zinc-600 hover:text-red-600'
-                    : 'bg-surface border-border hover:border-destructive text-muted-foreground hover:text-destructive'
-                    }`}
-                  title="Fechar"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
               {/* Cálculos e Normalização de Dados */}
               {(() => {
                 const formatarDataHora = (dataStr) => {
@@ -32196,9 +32145,22 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                   return doc;
                 };
 
+                const formatarTelefoneRecibo = (telRaw) => {
+                  const dig = String(telRaw || '').replace(/\D/g, '');
+                  const local = (dig.startsWith('55') && dig.length >= 12) ? dig.slice(2) : dig;
+                  if (local.length === 11) {
+                    return `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7, 11)}`;
+                  }
+                  if (local.length === 10) {
+                    return `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6, 10)}`;
+                  }
+                  return '(XX) XXXXX-XXXX';
+                };
+
                 const clienteCpfCnpj = clienteDocBruto ? (mascararDocumento(clienteDocBruto) || '***.000.000-**') : '***.000.000-**';
-                const clienteTelefone = cliRecibo.telefone || '(xx) xxxxx-xxxx';
+                const clienteTelefone = formatarTelefoneRecibo(cliRecibo.telefone);
                 const clienteEmail = cliRecibo.email || '';
+                const nomeVendedorUpper = String(nomeVendedor || 'VENDEDOR').toUpperCase();
 
                 console.log('Objeto recebido para o Recibo:', { venda, nomeVendedor, nomeCliente });
                 console.log('Dados recebidos no Modelo A4:', { venda, itens: venda.itens || venda.itens_venda });
@@ -32339,621 +32301,1271 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                   ? pdvReciboDados.obs_garantia.trim()
                   : textoGarantiaPadrao;
 
+                const isSegundaVia = Boolean(pdvReciboDados.is_segunda_via);
+
+                // Tema visual da bobina 80mm sincronizado entre corpo e SVG de rasgo orgânico
+                const temaPapel = estiloBobinaRecibo === 'branco'
+                  ? {
+                      fill: '#ffffff',
+                      textMain: 'text-zinc-950',
+                      textMuted: 'text-zinc-600',
+                      borderDash: 'border-zinc-400',
+                      boxGarantia: 'border-zinc-900 bg-zinc-50 text-zinc-950',
+                      qrColor: '#09090b'
+                    }
+                  : estiloBobinaRecibo === 'dark'
+                    ? {
+                        fill: '#141419',
+                        textMain: 'text-zinc-100',
+                        textMuted: 'text-zinc-400',
+                        borderDash: 'border-zinc-700',
+                        boxGarantia: 'border-zinc-600 bg-[#1c1c24] text-zinc-100',
+                        qrColor: '#f4f4f5'
+                      }
+                    : {
+                        fill: '#fbf5e6',
+                        textMain: 'text-stone-900',
+                        textMuted: 'text-stone-600',
+                        borderDash: 'border-stone-400',
+                        boxGarantia: 'border-stone-800 bg-[#f4ecd8] text-stone-900',
+                        qrColor: '#1c1917'
+                      };
+
+                // Extrair IMEIs e Chave NF-e para chips de cópia rápida
+                const imeisNoRecibo = itens
+                  .map(it => it.imei || it.serial || it.numero_serie || it.produto?.imei || null)
+                  .filter(Boolean);
+                if (imeisNoRecibo.length === 0 && (venda.imei || venda.imei_novo)) {
+                  imeisNoRecibo.push(venda.imei || venda.imei_novo);
+                }
+                const imeiPrincipalRecibo = imeisNoRecibo[0] || '';
+                const chaveNfeRecibo = String(pdvReciboDados.nfe_id || '').trim();
+
+                // Gerador determinístico de matriz 21x21 estilo QR Code SVG para o rodapé
+                const qrSeedStr = String(chaveNfeRecibo || pdvReciboDados.venda_id || idVendaFormatado || 'ZENITE-OS');
+                const isFinderModule = (r, c) => {
+                  const inBox = (br, bc) => {
+                    const dr = r - br;
+                    const dc = c - bc;
+                    if (dr < 0 || dr > 6 || dc < 0 || dc > 6) return null;
+                    if (dr === 0 || dr === 6 || dc === 0 || dc === 6) return true;
+                    if (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) return true;
+                    return false;
+                  };
+                  const tl = inBox(0, 0);
+                  if (tl !== null) return tl;
+                  const tr = inBox(0, 14);
+                  if (tr !== null) return tr;
+                  const bl = inBox(14, 0);
+                  if (bl !== null) return bl;
+                  // Quiet separator ring around finders
+                  if ((r === 7 && (c <= 7 || c >= 13)) || (c === 7 && (r <= 7 || r >= 13)) || (r === 13 && c <= 7) || (c === 13 && r <= 7)) {
+                    return false;
+                  }
+                  if (r === 6) return c % 2 === 0;
+                  if (c === 6) return r % 2 === 0;
+                  const idx = r * 21 + c;
+                  const ch = qrSeedStr.charCodeAt(idx % qrSeedStr.length) || 65;
+                  return ((ch * 31 + idx * 17 + r * 13 + c * 7) % 11) < 5;
+                };
+
+                const copiarChipRecibo = async (tipo, valor) => {
+                  if (!valor) return;
+                  try {
+                    await navigator.clipboard.writeText(String(valor));
+                    setReciboChipCopiado(tipo);
+                    showToast(`${tipo === 'imei' ? 'IMEI' : 'Chave NF-e'} copiado!`, 'success');
+                    setTimeout(() => setReciboChipCopiado(''), 2200);
+                  } catch (_) {
+                    showToast('Não foi possível copiar automaticamente.', 'warning');
+                  }
+                };
+
+                const handleVincularClienteNoRecibo = async (clienteEscolhido) => {
+                  if (!clienteEscolhido || !pdvReciboDados?.venda_id) return;
+                  setSalvandoVinculoCliRecibo(true);
+                  try {
+                    const docLimpo = String(clienteEscolhido.cpf_cnpj || clienteEscolhido.cpf || '').trim();
+                    const payloadCli = {
+                      cliente_id: clienteEscolhido.id,
+                      cliente_nome: clienteEscolhido.nome,
+                      cliente_cpf_cnpj: docLimpo || null,
+                      cliente_documento: docLimpo || null,
+                      cliente_telefone: clienteEscolhido.telefone || null,
+                      cliente_email: clienteEscolhido.email || null
+                    };
+
+                    const { error: updErr } = await supabase
+                      .from('vendas')
+                      .update(payloadCli)
+                      .eq('id', pdvReciboDados.venda_id);
+
+                    if (updErr) {
+                      // Fallback caso alguma coluna espelho opcional falhe
+                      const { error: fbErr } = await supabase
+                        .from('vendas')
+                        .update({
+                          cliente_id: clienteEscolhido.id,
+                          cliente_nome: clienteEscolhido.nome
+                        })
+                        .eq('id', pdvReciboDados.venda_id);
+                      if (fbErr) throw fbErr;
+                    }
+
+                    setPdvReciboDados(prev => prev ? {
+                      ...prev,
+                      ...payloadCli,
+                      clientes: {
+                        id: clienteEscolhido.id,
+                        nome: clienteEscolhido.nome,
+                        cpf_cnpj: docLimpo,
+                        telefone: clienteEscolhido.telefone || '',
+                        email: clienteEscolhido.email || ''
+                      }
+                    } : prev);
+
+                    setVendas(prev => (prev || []).map(v => v.id === pdvReciboDados.venda_id ? { ...v, ...payloadCli, clientes: clienteEscolhido } : v));
+                    setVincularClienteReciboAberto(false);
+                    setBuscaClienteRecibo('');
+                    showToast(`Cliente "${clienteEscolhido.nome}" vinculado ao recibo!`, 'success');
+                  } catch (errVinc) {
+                    console.error('Erro ao vincular cliente ao recibo:', errVinc);
+                    showToast('Erro ao vincular cliente: ' + (errVinc?.message || 'Falha no banco.'), 'error');
+                  } finally {
+                    setSalvandoVinculoCliRecibo(false);
+                  }
+                };
+
+                const handleCriarEVincularClienteRecibo = async (e) => {
+                  if (e) e.preventDefault();
+                  const nomeLimpo = novoCliReciboNome.trim();
+                  const docDigitos = novoCliReciboDoc.replace(/\D/g, '');
+                  const telDigitos = novoCliReciboTel.replace(/\D/g, '');
+                  if (!nomeLimpo || docDigitos.length < 11) {
+                    showToast('Informe Nome completo e CPF/CNPJ válido.', 'warning');
+                    return;
+                  }
+                  setSalvandoVinculoCliRecibo(true);
+                  try {
+                    const targetEmp = company?.id || profile?.empresa_id || activeEmpresaId || null;
+                    const { data: novoCli, error: insErr } = await supabase
+                      .from('clientes')
+                      .insert([{
+                        nome: nomeLimpo,
+                        cpf_cnpj: docDigitos,
+                        telefone: telDigitos || null,
+                        empresa_id: targetEmp && targetEmp !== 'MASTER' ? targetEmp : null
+                      }])
+                      .select()
+                      .single();
+
+                    if (insErr) throw insErr;
+                    if (novoCli) {
+                      setClientes(prev => [novoCli, ...(prev || [])]);
+                      setNovoCliReciboNome('');
+                      setNovoCliReciboDoc('');
+                      setNovoCliReciboTel('');
+                      setModoNovoCliRecibo(false);
+                      await handleVincularClienteNoRecibo(novoCli);
+                    }
+                  } catch (errNovo) {
+                    console.error('Erro ao cadastrar cliente rápido no recibo:', errNovo);
+                    showToast('Erro ao cadastrar cliente: ' + (errNovo?.message || 'Verifique CPF/CNPJ.'), 'error');
+                    setSalvandoVinculoCliRecibo(false);
+                  }
+                };
+
+                const handleEnviarReciboWhatsApp = () => {
+                  const foneRaw = String(cliRecibo.telefone || '').replace(/\D/g, '');
+                  const foneWa = foneRaw.length >= 10
+                    ? (foneRaw.startsWith('55') && foneRaw.length >= 12 ? foneRaw : `55${foneRaw}`)
+                    : '';
+
+                  const resumoItensWa = itens.map((it) => {
+                    const nm = it.nome || it.produto_nome || it.descricao || it.produto?.nome || venda.produto_nome || 'Produto';
+                    const q = Number(it.quantidade ?? it.qtd ?? 1) || 1;
+                    const im = it.imei || it.serial || it.numero_serie || it.produto?.imei || null;
+                    return `• ${q}x ${nm}${im ? ` (IMEI: ${im})` : ''}`;
+                  }).join('\n');
+
+                  const msg = [
+                    `Olá, *${nomeCliente}*! Segue o comprovante da sua compra em *${nomeLoja}*:`,
+                    '',
+                    `🧾 *Pedido:* #${idVendaFormatado}${isSegundaVia ? ' (2ª Via)' : ''}`,
+                    `📅 *Data:* ${formatarDataHora(pdvReciboDados.data)}`,
+                    `👤 *Vendedor:* ${nomeVendedorUpper}`,
+                    '',
+                    `*Itens:*`,
+                    resumoItensWa || `• ${venda.produto_nome || 'Mercadoria'}`,
+                    '',
+                    `💳 *Pagamento:* ${descricaoPagamento}${parcelamentoTexto ? ` (${parcelamentoTexto})` : ''}`,
+                    `💰 *Total Pago:* R$ ${totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+                    ...(chaveNfeRecibo ? [`📄 *Chave NF-e:* ${chaveNfeRecibo}`] : []),
+                    '',
+                    `Obrigado pela preferência!`
+                  ].join('\n');
+
+                  const url = foneWa
+                    ? `https://wa.me/${foneWa}?text=${encodeURIComponent(msg)}`
+                    : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                  window.open(url, '_blank', 'noopener,noreferrer');
+                };
+
+                const clientesFiltradosRecibo = (clientes || [])
+                  .filter(c => {
+                    const q = buscaClienteRecibo.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      String(c.nome || '').toLowerCase().includes(q) ||
+                      String(c.cpf_cnpj || c.cpf || '').toLowerCase().includes(q) ||
+                      String(c.telefone || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .slice(0, 6);
+
                 return (
-                  <>
-                    {/* ========================================================
-                        LAYOUT 1: TÉRMICA (80MM)
-                        ======================================================== */}
-                    {formatoImpressao === 'termica' ? (
-                      <div className="space-y-4 text-xs font-mono text-zinc-200 print:text-black">
-                        {/* 3. Cabeçalho no Modelo Térmico (80mm) */}
-                        <div className="text-center space-y-1">
-                          <span className={`text-[10px] border px-2.5 py-0.5 rounded-full font-bold uppercase print:hidden ${isAvista
-                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                            : 'bg-primary/15 text-primary border-primary/30'
-                            }`}>
-                            {isAvista ? 'Recibo à Vista (80mm)' : 'Recibo Detalhado (80mm)'}
-                          </span>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto lg:overflow-hidden min-h-0 print:block print:overflow-visible">
 
-                          {logoLoja && (
-                            <div className="recibo-logo-container w-full flex justify-center items-center my-1">
-                              <img
-                                src={logoLoja}
-                                alt={nomeLoja}
-                                onLoad={() => setIsImageLoaded(true)}
-                                className="recibo-logo-img max-h-12 mx-auto mb-1 w-auto object-contain block"
-                                crossOrigin="anonymous"
-                              />
-                            </div>
-                          )}
-
-                          <div className="font-black text-sm text-center text-white print:text-black uppercase">
-                            {nomeLoja}
-                          </div>
-
-                          <div className="text-[10px] text-center text-zinc-300 print:text-black leading-tight">
-                            {enderecoLoja && <>{enderecoLoja}<br /></>}
-                            CNPJ: {cnpjLoja || '---'} {telefoneLoja && `| Tel: ${telefoneLoja}`}
-                          </div>
-
-                          {pdvReciboDados.is_trainee && (
-                            <div className="border border-dashed border-zinc-500 print:border-black p-1 text-center text-[9px] font-bold uppercase my-1">
-                              Participação de Trainee
-                            </div>
-                          )}
-
-                          <div className="text-[10px] text-zinc-400 print:text-black pt-1 border-t border-dashed border-zinc-700 print:border-black flex justify-between">
-                            <span>Venda #{idVendaFormatado}</span>
-                            <span>{formatarDataHora(pdvReciboDados.data)}</span>
-                          </div>
+                    {/* =====================================================================
+                        COLUNA ESQUERDA: BOCAL DA IMPRESSORA + BOBINA 80MM RASGADA / FOLHA A4
+                       ===================================================================== */}
+                    <div
+                      className={`${
+                        formatoImpressao === 'a4' ? 'lg:col-span-7' : 'lg:col-span-6'
+                      } bg-[#0b0b0e] p-4 sm:p-6 flex flex-col items-center justify-start lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-white/10 relative print:p-0 print:m-0 print:bg-white print:border-none print:block print:overflow-visible`}
+                    >
+                      {/* Barra de Controles Visuais da Prévia (Papel Branco / Creme / Dark + Alternância 80mm / A4) */}
+                      <div className="w-full flex items-center justify-between gap-2 mb-4 flex-wrap print:hidden">
+                        <div className="inline-flex p-1 rounded-xl bg-[#15151a] border border-white/10">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormatoImpressao('termica');
+                              setReciboAnimKey(prev => prev + 1);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                              formatoImpressao === 'termica'
+                                ? 'bg-[#7c3aed] text-white shadow'
+                                : 'text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            <Printer size={12} />
+                            Bobina 80mm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormatoImpressao('a4');
+                              setA4AnimKey(prev => prev + 1);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                              formatoImpressao === 'a4'
+                                ? 'bg-[#7c3aed] text-white shadow'
+                                : 'text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            <FileText size={12} />
+                            Folha A4
+                          </button>
                         </div>
 
-                        <div className="border-t border-dashed border-zinc-700 print:border-black"></div>
-
-                        {/* Informações Básicas */}
-                        <div className="space-y-1 text-[11px] leading-tight">
-                          <div className="flex justify-between">
-                            <span className="text-zinc-400 print:text-black uppercase text-[9px] font-bold">Vendedor:</span>
-                            <span className="text-zinc-100 print:text-black font-semibold">{nomeVendedor}</span>
-                          </div>
-                          <div className="pt-1 border-t border-dashed border-zinc-800 print:border-black space-y-0.5">
-                            <div className="flex justify-between">
-                              <span className="text-zinc-400 print:text-black uppercase text-[9px] font-bold">CLIENTE:</span>
-                              <span className="text-zinc-100 print:text-black font-bold uppercase text-right max-w-[180px] truncate">
-                                {nomeCliente}
-                              </span>
-                            </div>
-                            {Boolean(clienteCpfCnpj) && (
-                              <div className="flex justify-between text-[11px] text-zinc-400 print:text-black">
-                                <span>CPF/CNPJ:</span>
-                                <span>{clienteCpfCnpj}</span>
-                              </div>
-                            )}
-                            {Boolean(clienteTelefone) && (
-                              <div className="flex justify-between text-[10px] text-zinc-400 print:text-black">
-                                <span>Tel:</span>
-                                <span>{clienteTelefone}</span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="border-t border-dashed border-zinc-700 print:border-black"></div>
-
-                        {/* Itens de Saída */}
-                        <div className="space-y-2">
-                          <span className="text-[9px] text-zinc-400 print:text-black font-bold uppercase tracking-wider block">
-                            Itens de Venda (Saída)
-                          </span>
-                          <div className="space-y-2 divide-y divide-dashed border-zinc-800 print:divide-black">
-                            {itens.map((item, idx) => {
-                              const nomeProduto = item.nome || item.produto_nome || item.descricao || item.produto?.nome || venda.produto_nome || 'Produto';
-                              const imeiProduto = item.imei || item.serial || item.numero_serie || item.produto?.imei || venda.imei || null;
-                              const corProduto = item.cor || item.produto?.cor || null;
-                              const itemQtd = Number(item.quantidade ?? item.qtd ?? 1) || 1;
-                              const precoUnitario = Number(
-                                item.preco_unitario ||
-                                item.valor_unitario ||
-                                item.preco_venda ||
-                                item.preco ||
-                                item.valor ||
-                                item.preco_unitario_vendido ||
-                                (item.subtotal && itemQtd ? item.subtotal / itemQtd : 0) ||
-                                (item.valor_total && itemQtd ? item.valor_total / itemQtd : 0) ||
-                                (item.total && itemQtd ? item.total / itemQtd : 0) ||
-                                item.preco_base ||
-                                item.preco_original ||
-                                0
-                              );
-                              const subtotalItem = Number(
-                                item.subtotal ||
-                                item.total ||
-                                item.valor_total ||
-                                (precoUnitario * itemQtd)
-                              );
-                              return (
-                                <div key={idx} className={`pt-1.5 print-item-linha print-avoid-break ${idx === 0 ? 'pt-0' : ''}`}>
-                                  <div className="flex justify-between items-start gap-2 font-bold text-zinc-100 print:text-black">
-                                    <span className="break-words flex-1">
-                                      {nomeProduto}
-                                    </span>
-                                    <span className="shrink-0">
-                                      R$ {subtotalItem.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-zinc-400 print:text-black leading-tight">
-                                    {imeiProduto && <span>IMEI: {imeiProduto} </span>}
-                                    {corProduto && <span>• Cor: {corProduto} </span>}
-                                  </div>
-                                  <div className="text-[11px] text-zinc-400 print:text-black">
-                                    {itemQtd}x R$ {precoUnitario.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Aparelhos de Troca se houver */}
-                        {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
-                          <div className="space-y-1.5 pt-1 border-t border-dashed border-zinc-700 print:border-black">
-                            <span className="text-[9px] text-zinc-400 print:text-black font-bold uppercase tracking-wider block">
-                              Aparelho(s) Recebido(s) na Troca
-                            </span>
-                            {pdvReciboDados.trocas.map((troca, idx) => (
-                              <div key={idx} className="flex justify-between items-start text-[10px]">
-                                <div>
-                                  <p className="font-bold text-zinc-200 print:text-black">{troca.nome}</p>
-                                  <p className="text-zinc-400 print:text-black font-mono">IMEI: {troca.imei}</p>
-                                  <p className="text-zinc-400 print:text-black">Cor: {troca.cor} · Bateria: {troca.bateria}%</p>
-                                </div>
-                                <span className="font-bold text-red-400 print:text-black shrink-0">
-                                  - R$ {Number(troca.valor_avaliacao || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                </span>
-                              </div>
+                        {formatoImpressao === 'termica' ? (
+                          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#15151a] border border-white/10">
+                            {[
+                              { id: 'branco', label: 'Branco', swatch: 'bg-white border-zinc-300' },
+                              { id: 'creme', label: 'Creme', swatch: 'bg-[#fbf5e6] border-amber-300' },
+                              { id: 'dark', label: 'Dark', swatch: 'bg-[#141419] border-zinc-600' }
+                            ].map(opt => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setEstiloBobinaRecibo(opt.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                                  estiloBobinaRecibo === opt.id
+                                    ? 'bg-white/10 text-white'
+                                    : 'text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                <span className={`w-2.5 h-2.5 rounded-full border ${opt.swatch}`} />
+                                {opt.label}
+                              </button>
                             ))}
                           </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => dispararImpressao('a4')}
+                            className="px-3 py-1.5 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-[11px] font-bold flex items-center gap-1.5 shadow-lg shadow-[#7c3aed]/20 cursor-pointer"
+                          >
+                            <Printer size={12} />
+                            Imprimir Folha A4
+                          </button>
                         )}
-
-                        <div className="border-t border-dashed border-zinc-700 print:border-black"></div>
-
-                        {/* Resumo Financeiro */}
-                        <div className="space-y-1 text-xs">
-                          <div className="flex justify-between text-zinc-400 print:text-black">
-                            <span>Subtotal:</span>
-                            <span className="font-semibold">R$ {subtotalExibido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                          </div>
-                          {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
-                            <div className="flex justify-between text-red-400 print:text-black font-semibold">
-                              <span>Abatimento Troca:</span>
-                              <span>- R$ {Number(fin.desconto_troca || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                            </div>
-                          )}
-                          <div className="flex justify-between text-zinc-400 print:text-black">
-                            <span>Pagamento:</span>
-                            <span className="font-bold uppercase text-right">{descricaoPagamento}</span>
-                          </div>
-                          {parcelamentoTexto && (
-                            <div className="flex justify-between text-zinc-400 print:text-black">
-                              <span>Parcelamento:</span>
-                              <span className="font-bold">{parcelamentoTexto}</span>
-                            </div>
-                          )}
-                          <div className="border-t border-zinc-700 print:border-black pt-1 flex justify-between text-sm font-black text-zinc-100 print:text-black">
-                            <span>TOTAL PAGO:</span>
-                            <span>R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                          </div>
-                        </div>
-
-                        {/* BLOCO DESTACADO: TERMO DE GARANTIA (Alto Contraste P&B) */}
-                        <div className="border border-black rounded p-2.5 bg-white text-black my-2 print:border-black print:bg-white">
-                          <div className="text-[11px] font-black uppercase text-black flex items-center gap-1.5 mb-1">
-                            <span>🛡️ TERMO DE GARANTIA LEGAL</span>
-                          </div>
-                          <p className="text-[10px] text-black font-normal leading-tight whitespace-pre-wrap">
-                            {textoGarantiaExibido}
-                          </p>
-                        </div>
-
-                        <p className="text-[9px] text-center text-zinc-400 print:text-black pt-1">
-                          Obrigado pela preferência!
-                        </p>
                       </div>
-                    ) : (
-                      /* ========================================================
-                         LAYOUT 2: RELATÓRIO / TERMO EXTENDIDO (A4)
-                         ======================================================== */
-                      <div className="space-y-6 print:space-y-2 text-xs font-sans text-black bg-white print:bg-white print:text-black">
-                        {/* 2. Montar o Cabeçalho Oficial no Modelo A4 */}
-                        <div className="flex items-start justify-between border-b-2 border-black pb-4 print:pb-2 mb-4 print:mb-2">
-                          <div className="flex items-center gap-4 print:gap-3">
-                            {logoLoja ? (
-                              <img
-                                src={logoLoja}
-                                alt={nomeLoja}
-                                className="h-16 print:h-11 max-w-[160px] object-contain"
-                                crossOrigin="anonymous"
-                              />
-                            ) : (
-                              <h1 className="text-2xl print:text-lg font-black tracking-tight text-black">{nomeLoja}</h1>
-                            )}
-                            <div>
-                              <h2 className="text-base print:text-sm font-bold text-black uppercase">{nomeLoja}</h2>
-                              <p className="text-xs print:text-[10px] text-zinc-800 max-w-sm leading-snug">{enderecoLoja}</p>
+
+                      {formatoImpressao === 'termica' ? (
+                        /* ========================================================
+                           LAYOUT 1: BOCAL TÉRMICO + BOBINA 80MM COM RASGO ORGÂNICO
+                           ======================================================== */
+                        <div className="w-full max-w-[380px] flex flex-col items-center print:max-w-none print:block">
+                          {/* Bocal Metálico Escuro da Impressora Térmica */}
+                          <div className="printer-nozzle-header print:hidden w-full rounded-t-2xl bg-gradient-to-b from-[#23232b] via-[#18181f] to-[#101015] border border-white/15 px-4 pt-3 pb-2.5 shadow-2xl relative z-20">
+                            <div className="flex items-center justify-between mb-2">
+                              <div className="flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-[#10b981] shadow-[0_0_8px_#10b981]" />
+                                <span className="text-[9.5px] font-mono font-bold uppercase tracking-widest text-zinc-400">
+                                  Zênite Thermal 80mm
+                                </span>
+                              </div>
+                              <span className="text-[9px] font-mono text-zinc-500">
+                                {isAvista ? 'CUPOM À VISTA' : 'CUPOM DETALHADO'}
+                              </span>
+                            </div>
+                            {/* Fenda de Saída do Papel */}
+                            <div className="w-full h-3.5 rounded-full bg-[#050507] border-t border-black border-b border-white/10 shadow-inner flex items-center justify-center px-2">
+                              <div className="w-[344px] max-w-full h-1 rounded-full bg-black/90" />
                             </div>
                           </div>
 
-                          <div className="text-right text-xs print:text-[10px] text-zinc-900 space-y-0.5">
-                            <p><span className="font-bold">CNPJ:</span> {cnpjLoja}</p>
-                            {telefoneLoja && <p><span className="font-bold">Contato:</span> {telefoneLoja}</p>}
-                            <p><span className="font-bold">Emissão:</span> {formatarDataHora(pdvReciboDados.data)}</p>
-                            <p className="font-mono text-[11px] print:text-[10px] text-zinc-600">Venda #{idVendaFormatado}</p>
+                          {/* Container de Saída com Clip para o Papel Deslizar do Bocal */}
+                          <div className="w-full overflow-hidden px-2 pb-7 -mt-1.5 pt-0.5 flex justify-center print:overflow-visible print:p-0 print:m-0 print:block">
+                            <div
+                              key={reciboAnimKey}
+                              className="w-full max-w-[340px] thermal-paper-anim print:max-w-none"
+                              style={{ filter: 'drop-shadow(0 18px 26px rgba(0,0,0,0.72))' }}
+                            >
+                              {/* SVG Topo: Rasgo Orgânico de Papel Rasgado à Mão */}
+                              <svg
+                                viewBox="0 0 340 16"
+                                preserveAspectRatio="none"
+                                className="w-full h-4 block -mb-[1px] torn-edge-svg print:hidden"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  fill={temaPapel.fill}
+                                  d="M0,16 L0,6 C7,5 12,10 19,8 C26,6 31,2 39,4 C47,6 53,11 62,9 C70,7 77,3 86,5 C95,7 101,12 111,9 C120,6 127,2 137,4 C146,6 154,11 164,8 C173,5 181,2 191,5 C201,8 208,12 218,9 C227,6 235,2 246,4 C255,6 263,11 273,8 C282,5 291,2 301,5 C310,8 318,11 327,7 C333,5 337,6 340,8 L340,16 Z"
+                                />
+                              </svg>
+
+                              {/* CORPO DA BOBINA TÉRMICA 80MM (ID oficial para @media print) */}
+                              <div
+                                id="area-cupom-impressao"
+                                style={{ backgroundColor: temaPapel.fill }}
+                                className={`modo-termica px-5 py-3 space-y-3 text-xs font-mono ${temaPapel.textMain} print:!bg-white print:!text-black`}
+                              >
+                                {/* Cabeçalho da Loja + Carimbo 2ª Via */}
+                                <div className="text-center space-y-1.5">
+                                  {isSegundaVia && (
+                                    <div className="pt-0.5 pb-1">
+                                      <span className="inline-block border-2 border-current px-2.5 py-0.5 text-[10px] font-black uppercase tracking-[0.14em] rounded-sm print:border-black print:text-black">
+                                        2ª VIA • REIMPRESSÃO
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  {logoLoja && (
+                                    <div className="recibo-logo-container w-full flex justify-center items-center my-1">
+                                      <img
+                                        src={logoLoja}
+                                        alt={nomeLoja}
+                                        onLoad={() => setIsImageLoaded(true)}
+                                        className="recibo-logo-img max-h-11 mx-auto mb-0.5 w-auto object-contain block"
+                                        crossOrigin="anonymous"
+                                      />
+                                    </div>
+                                  )}
+
+                                  <div className="font-black text-sm text-center uppercase tracking-tight print:text-black">
+                                    {nomeLoja}
+                                  </div>
+
+                                  <div className={`text-[10px] text-center ${temaPapel.textMuted} print:text-black leading-tight`}>
+                                    {enderecoLoja && <>{enderecoLoja}<br /></>}
+                                    CNPJ: {cnpjLoja || '---'} {telefoneLoja && `| Tel: ${telefoneLoja}`}
+                                  </div>
+
+                                  {pdvReciboDados.is_trainee && (
+                                    <div className={`border border-dashed ${temaPapel.borderDash} print:border-black p-1 text-center text-[9px] font-bold uppercase my-1`}>
+                                      Participação de Trainee
+                                    </div>
+                                  )}
+
+                                  <div className={`text-[10px] ${temaPapel.textMuted} print:text-black pt-1.5 border-t border-dashed ${temaPapel.borderDash} print:border-black flex justify-between`}>
+                                    <span>PEDIDO #{idVendaFormatado}</span>
+                                    <span>{formatarDataHora(pdvReciboDados.data)}</span>
+                                  </div>
+                                </div>
+
+                                <div className={`border-t border-dashed ${temaPapel.borderDash} print:border-black`} />
+
+                                {/* Vendedor (UPPERCASE) e Cliente (CPF + Telefone Mascarado) */}
+                                <div className="space-y-1 text-[11px] leading-tight">
+                                  <div className="flex justify-between gap-2">
+                                    <span className={`${temaPapel.textMuted} print:text-black uppercase text-[9.5px] font-bold`}>VENDEDOR:</span>
+                                    <span className="font-bold uppercase text-right print:text-black">{nomeVendedorUpper}</span>
+                                  </div>
+                                  <div className={`pt-1 border-t border-dashed ${temaPapel.borderDash} print:border-black space-y-0.5`}>
+                                    <div className="flex justify-between gap-2">
+                                      <span className={`${temaPapel.textMuted} print:text-black uppercase text-[9.5px] font-bold`}>CLIENTE:</span>
+                                      <span className="font-bold uppercase text-right max-w-[185px] truncate print:text-black">
+                                        {nomeCliente}
+                                      </span>
+                                    </div>
+                                    <div className={`flex justify-between text-[10.5px] ${temaPapel.textMuted} print:text-black`}>
+                                      <span>CPF/CNPJ:</span>
+                                      <span>{clienteCpfCnpj}</span>
+                                    </div>
+                                    <div className={`flex justify-between text-[10.5px] ${temaPapel.textMuted} print:text-black`}>
+                                      <span>TEL:</span>
+                                      <span>{clienteTelefone}</span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className={`border-t border-dashed ${temaPapel.borderDash} print:border-black`} />
+
+                                {/* Itens de Venda + IMEI */}
+                                <div className="space-y-1.5">
+                                  <span className={`text-[9px] ${temaPapel.textMuted} print:text-black font-bold uppercase tracking-wider block`}>
+                                    Itens da Compra
+                                  </span>
+                                  <div className={`space-y-2 divide-y divide-dashed ${temaPapel.borderDash} print:divide-black`}>
+                                    {itens.map((item, idx) => {
+                                      const nomeProduto = item.nome || item.produto_nome || item.descricao || item.produto?.nome || venda.produto_nome || 'Produto';
+                                      const imeiProduto = item.imei || item.serial || item.numero_serie || item.produto?.imei || venda.imei || null;
+                                      const corProduto = item.cor || item.produto?.cor || null;
+                                      const itemQtd = Number(item.quantidade ?? item.qtd ?? 1) || 1;
+                                      const precoUnitario = Number(
+                                        item.preco_unitario ||
+                                        item.valor_unitario ||
+                                        item.preco_venda ||
+                                        item.preco ||
+                                        item.valor ||
+                                        item.preco_unitario_vendido ||
+                                        (item.subtotal && itemQtd ? item.subtotal / itemQtd : 0) ||
+                                        (item.valor_total && itemQtd ? item.valor_total / itemQtd : 0) ||
+                                        (item.total && itemQtd ? item.total / itemQtd : 0) ||
+                                        item.preco_base ||
+                                        item.preco_original ||
+                                        0
+                                      );
+                                      const subtotalItem = Number(
+                                        item.subtotal ||
+                                        item.total ||
+                                        item.valor_total ||
+                                        (precoUnitario * itemQtd)
+                                      );
+                                      return (
+                                        <div key={idx} className={`pt-1.5 print-item-linha print-avoid-break ${idx === 0 ? 'pt-0' : ''}`}>
+                                          <div className="flex justify-between items-start gap-2 font-bold print:text-black">
+                                            <span className="break-words flex-1 uppercase">
+                                              {nomeProduto}
+                                            </span>
+                                            <span className="shrink-0">
+                                              R$ {subtotalItem.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                            </span>
+                                          </div>
+                                          {(imeiProduto || corProduto) && (
+                                            <div className={`text-[10.5px] ${temaPapel.textMuted} print:text-black leading-tight font-bold mt-0.5`}>
+                                              {imeiProduto && <span>IMEI: {imeiProduto} </span>}
+                                              {corProduto && <span>• Cor: {corProduto}</span>}
+                                            </div>
+                                          )}
+                                          <div className={`text-[10.5px] ${temaPapel.textMuted} print:text-black`}>
+                                            {itemQtd}x R$ {precoUnitario.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Aparelhos de Troca se houver */}
+                                {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
+                                  <div className={`space-y-1.5 pt-1.5 border-t border-dashed ${temaPapel.borderDash} print:border-black`}>
+                                    <span className={`text-[9px] ${temaPapel.textMuted} print:text-black font-bold uppercase tracking-wider block`}>
+                                      Aparelho(s) Recebido(s) na Troca
+                                    </span>
+                                    {pdvReciboDados.trocas.map((troca, idx) => (
+                                      <div key={idx} className="flex justify-between items-start text-[10px]">
+                                        <div>
+                                          <p className="font-bold print:text-black">{troca.nome}</p>
+                                          <p className={`${temaPapel.textMuted} print:text-black font-mono`}>IMEI: {troca.imei}</p>
+                                          <p className={`${temaPapel.textMuted} print:text-black`}>Cor: {troca.cor} · Bateria: {troca.bateria}%</p>
+                                        </div>
+                                        <span className="font-bold text-red-500 print:text-black shrink-0">
+                                          - R$ {Number(troca.valor_avaliacao || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                <div className={`border-t border-dashed ${temaPapel.borderDash} print:border-black`} />
+
+                                {/* Resumo Financeiro */}
+                                <div className="space-y-1 text-[11px]">
+                                  <div className={`flex justify-between ${temaPapel.textMuted} print:text-black`}>
+                                    <span>Subtotal:</span>
+                                    <span className="font-semibold">R$ {subtotalExibido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                                  </div>
+                                  {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
+                                    <div className="flex justify-between text-red-500 print:text-black font-semibold">
+                                      <span>Abatimento Troca:</span>
+                                      <span>- R$ {Number(fin.desconto_troca || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                                    </div>
+                                  )}
+                                  <div className={`flex justify-between gap-2 ${temaPapel.textMuted} print:text-black`}>
+                                    <span>Pagamento:</span>
+                                    <span className="font-bold uppercase text-right">{descricaoPagamento}</span>
+                                  </div>
+                                  {parcelamentoTexto && (
+                                    <div className={`flex justify-between ${temaPapel.textMuted} print:text-black`}>
+                                      <span>Parcelamento:</span>
+                                      <span className="font-bold">{parcelamentoTexto}</span>
+                                    </div>
+                                  )}
+                                  <div className={`border-t ${temaPapel.borderDash} print:border-black pt-1.5 flex justify-between text-sm font-black print:text-black`}>
+                                    <span>TOTAL PAGO:</span>
+                                    <span>R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                                  </div>
+                                </div>
+
+                                {/* Termo de Garantia */}
+                                <div className={`border rounded p-2 ${temaPapel.boxGarantia} print:!border-black print:!bg-white print:!text-black print-avoid-break`}>
+                                  <div className="text-[10px] font-black uppercase mb-0.5">
+                                    TERMO DE GARANTIA LEGAL
+                                  </div>
+                                  <p className="text-[9.5px] font-normal leading-tight whitespace-pre-wrap">
+                                    {textoGarantiaExibido}
+                                  </p>
+                                </div>
+
+                                {/* Rodapé com QR Code Vetorial de Autenticação */}
+                                <div className={`pt-2 border-t border-dashed ${temaPapel.borderDash} print:border-black flex flex-col items-center text-center space-y-1.5 print-avoid-break`}>
+                                  <div className="p-1.5 rounded bg-white border border-zinc-300 shadow-xs inline-block">
+                                    <svg
+                                      viewBox="0 0 21 21"
+                                      className="w-16 h-16 block"
+                                      shapeRendering="crispEdges"
+                                      aria-label="QR Code de Autenticação do Recibo"
+                                    >
+                                      <rect width="21" height="21" fill="#ffffff" />
+                                      {Array.from({ length: 21 }, (_, r) =>
+                                        Array.from({ length: 21 }, (_, c) =>
+                                          isFinderModule(r, c) ? (
+                                            <rect key={`${r}-${c}`} x={c} y={r} width="1" height="1" fill="#000000" />
+                                          ) : null
+                                        )
+                                      )}
+                                    </svg>
+                                  </div>
+                                  <div className={`text-[9px] ${temaPapel.textMuted} print:text-black leading-tight`}>
+                                    <div className="font-bold uppercase tracking-wider">Autenticação Zênite OS</div>
+                                    <div>{chaveNfeRecibo ? `NF-e ${chaveNfeRecibo.slice(0, 12)}...` : `Ref. #${idVendaFormatado}`}</div>
+                                    <div className="pt-0.5">Obrigado pela preferência!</div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* SVG Base: Rasgo Orgânico de Papel Rasgado à Mão */}
+                              <svg
+                                viewBox="0 0 340 16"
+                                preserveAspectRatio="none"
+                                className="w-full h-4 block -mt-[1px] torn-edge-svg print:hidden"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  fill={temaPapel.fill}
+                                  d="M0,0 L340,0 L340,9 C333,12 326,6 318,8 C309,10 302,14 292,11 C283,8 275,4 265,7 C255,10 248,14 237,11 C227,8 219,4 209,7 C199,10 191,15 180,12 C170,9 162,4 151,7 C141,10 133,14 123,10 C113,6 105,4 95,8 C86,12 78,14 68,10 C58,6 49,3 39,7 C30,11 21,14 12,9 C6,6 3,8 0,10 Z"
+                                />
+                              </svg>
+                            </div>
                           </div>
                         </div>
+                      ) : (
+                        /* ========================================================
+                           LAYOUT 2: TERMO / RELATÓRIO (A4) COM POUSO 3D & LASER
+                           ======================================================== */
+                        <div className="w-full flex justify-center pb-4 print:p-0 print:block">
+                          <div
+                            key={a4AnimKey}
+                            className="w-full a4-sheet-anim bg-white text-black rounded-xl shadow-2xl border border-zinc-300 p-5 sm:p-7 relative overflow-hidden print:rounded-none print:shadow-none print:border-none print:p-2 print:overflow-visible"
+                          >
+                            {/* Feixe Laser de Conferência (varredura horizontal ao pousar) */}
+                            <div className="laser-scan-beam print:hidden" />
 
-                        {/* Identificação das Partes (Cliente & Operação) */}
-                        <div className="grid grid-cols-2 gap-4 print:gap-2">
-                          {/* Dados do Cliente */}
-                          <div className="border border-black rounded-lg p-3 print:p-2 bg-white text-black space-y-1 print:space-y-0.5">
-                            <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block border-b border-black pb-1 print:pb-0.5">
-                              Identificação do Cliente / Destinatário
+                            <div
+                              id="area-cupom-impressao"
+                              className="modo-a4 space-y-5 print:space-y-2 text-xs font-sans text-black bg-white print:bg-white print:text-black"
+                            >
+                              {/* Cabeçalho Oficial no Modelo A4 */}
+                              <div className="flex items-start justify-between border-b-2 border-black pb-3.5 print:pb-2 mb-3 print:mb-2 gap-3">
+                                <div className="flex items-center gap-3.5 print:gap-3">
+                                  {logoLoja ? (
+                                    <img
+                                      src={logoLoja}
+                                      alt={nomeLoja}
+                                      className="h-14 print:h-11 max-w-[150px] object-contain"
+                                      crossOrigin="anonymous"
+                                    />
+                                  ) : (
+                                    <h1 className="text-xl print:text-lg font-black tracking-tight text-black">{nomeLoja}</h1>
+                                  )}
+                                  <div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <h2 className="text-sm font-bold text-black uppercase">{nomeLoja}</h2>
+                                      {isSegundaVia && (
+                                        <span className="border border-black px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider">
+                                          2ª VIA • REIMPRESSÃO
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] print:text-[10px] text-zinc-800 max-w-sm leading-snug">{enderecoLoja}</p>
+                                  </div>
+                                </div>
+
+                                <div className="text-right text-[11px] print:text-[10px] text-zinc-900 space-y-0.5 shrink-0">
+                                  <p><span className="font-bold">CNPJ:</span> {cnpjLoja}</p>
+                                  {telefoneLoja && <p><span className="font-bold">Contato:</span> {telefoneLoja}</p>}
+                                  <p><span className="font-bold">Emissão:</span> {formatarDataHora(pdvReciboDados.data)}</p>
+                                  <p className="font-mono text-[10.5px] text-zinc-600">Venda #{idVendaFormatado}</p>
+                                </div>
+                              </div>
+
+                              {/* Identificação das Partes (Cliente & Operação) */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 print:grid-cols-2 print:gap-2">
+                                <div className="border border-black rounded-lg p-3 print:p-2 bg-white text-black space-y-1 print:space-y-0.5">
+                                  <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block border-b border-black pb-1 print:pb-0.5">
+                                    Identificação do Cliente / Destinatário
+                                  </span>
+                                  <p className="font-bold text-xs text-black uppercase">{nomeCliente}</p>
+                                  <p className="text-[11px] print:text-[10px] text-black">
+                                    <strong className="font-bold">CPF/CNPJ:</strong> {clienteCpfCnpj}
+                                  </p>
+                                  <p className="text-[11px] print:text-[10px] text-black">
+                                    <strong className="font-bold">Telefone:</strong> {clienteTelefone}
+                                  </p>
+                                  {Boolean(clienteEmail) && (
+                                    <p className="text-[11px] print:text-[10px] text-black">
+                                      <strong className="font-bold">E-mail:</strong> {clienteEmail}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="border border-black rounded-lg p-3 print:p-2 bg-white text-black space-y-1 print:space-y-0.5">
+                                  <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block border-b border-black pb-1 print:pb-0.5">
+                                    Dados da Operação Comercial
+                                  </span>
+                                  <p className="text-[11px] print:text-[10px] text-black">
+                                    <strong className="font-bold">Vendedor(a):</strong> {nomeVendedorUpper}
+                                  </p>
+                                  <p className="text-[11px] print:text-[10px] text-black">
+                                    <strong className="font-bold">Filial Emissora:</strong> {nomeLoja}
+                                  </p>
+                                  <p className="text-[11px] print:text-[10px] text-black">
+                                    <strong className="font-bold">Tipo de Documento:</strong> {isAvista ? 'Venda À Vista (Simplificado)' : 'Termo / Relatório Detalhado'}
+                                  </p>
+                                  {pdvReciboDados.is_trainee && (
+                                    <p className="text-[11px] print:text-[10px] font-semibold text-black">
+                                      Atendimento com participação de Trainee
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Tabela de Produtos */}
+                              <div className="space-y-1 print:space-y-0.5">
+                                <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block">
+                                  Produtos / Itens Adquiridos
+                                </span>
+                                <table className="w-full border-collapse text-left text-[11px] print:text-[10.5px]">
+                                  <thead>
+                                    <tr className="bg-zinc-100 print:bg-transparent border-y-2 border-black text-[10px] print:text-[9.5px] font-bold uppercase text-black">
+                                      <th className="py-2 print:py-1 px-2 text-center w-10 text-black">ITEM</th>
+                                      <th className="py-2 print:py-1 px-2 text-black">PRODUTO / IMEI</th>
+                                      <th className="py-2 print:py-1 px-2 w-14 text-center text-black">QTD</th>
+                                      <th className="py-2 print:py-1 px-2 w-24 text-right text-black">V. UNIT.</th>
+                                      <th className="py-2 print:py-1 px-2 w-24 text-right text-black">TOTAL</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-zinc-300 print:divide-zinc-400">
+                                    {itens.map((item, idx) => {
+                                      const nomeProduto = item.nome || item.produto_nome || item.descricao || item.produto?.nome || venda.produto_nome || 'Produto';
+                                      const imeiProduto = item.imei || item.serial || item.numero_serie || item.produto?.imei || venda.imei || null;
+                                      const corProduto = item.cor || item.produto?.cor || null;
+                                      const itemQtd = Number(item.quantidade ?? item.qtd ?? 1) || 1;
+                                      const precoUnitario = Number(
+                                        item.preco_unitario ||
+                                        item.valor_unitario ||
+                                        item.preco_venda ||
+                                        item.preco ||
+                                        item.valor ||
+                                        item.preco_unitario_vendido ||
+                                        (item.subtotal && itemQtd ? item.subtotal / itemQtd : 0) ||
+                                        (item.valor_total && itemQtd ? item.valor_total / itemQtd : 0) ||
+                                        (item.total && itemQtd ? item.total / itemQtd : 0) ||
+                                        item.preco_base ||
+                                        item.preco_original ||
+                                        0
+                                      );
+                                      const subtotalItem = Number(
+                                        item.subtotal ||
+                                        item.total ||
+                                        item.valor_total ||
+                                        (precoUnitario * itemQtd)
+                                      );
+                                      return (
+                                        <tr key={idx} className="print-item-linha print-avoid-break">
+                                          <td className="py-2 print:py-1 px-2 text-center font-bold text-black">{idx + 1}</td>
+                                          <td className="py-2 print:py-1 px-2">
+                                            <span className="font-bold text-black block leading-tight uppercase">{nomeProduto}</span>
+                                            <div className="text-[10px] print:text-[9.5px] font-mono text-zinc-800 leading-tight">
+                                              {imeiProduto && <span>IMEI: {imeiProduto} </span>}
+                                              {corProduto && <span>• Cor: {corProduto}</span>}
+                                            </div>
+                                          </td>
+                                          <td className="py-2 print:py-1 px-2 text-center font-medium text-black">{itemQtd} un.</td>
+                                          <td className="py-2 print:py-1 px-2 text-right font-mono text-black">
+                                            R$ {precoUnitario.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                          </td>
+                                          <td className="py-2 print:py-1 px-2 text-right font-mono font-bold text-black">
+                                            R$ {subtotalItem.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {/* Trocas se houver */}
+                              {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
+                                <div className="space-y-1 print:space-y-0.5">
+                                  <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block">
+                                    Aparelho(s) Recebido(s) na Troca (Trade-in)
+                                  </span>
+                                  <table className="w-full border-collapse text-left text-[11px] print:text-[10px] border border-black rounded-lg overflow-hidden">
+                                    <thead>
+                                      <tr className="bg-zinc-100 print:bg-transparent border-b border-black text-[9.5px] font-bold uppercase text-black">
+                                        <th className="py-1.5 px-2 text-black">APARELHO</th>
+                                        <th className="py-1.5 px-2 text-black">IMEI</th>
+                                        <th className="py-1.5 px-2 text-black">ESTADO / BATERIA</th>
+                                        <th className="py-1.5 px-2 text-right text-black">ABATIMENTO</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-300 print:divide-zinc-400">
+                                      {pdvReciboDados.trocas.map((troca, idx) => (
+                                        <tr key={idx}>
+                                          <td className="py-1.5 px-2 font-bold text-black">{troca.nome}</td>
+                                          <td className="py-1.5 px-2 font-mono text-zinc-800">{troca.imei}</td>
+                                          <td className="py-1.5 px-2 text-zinc-800">
+                                            Cor: {troca.cor} · Bateria: {troca.bateria}% {troca.obs ? `(${troca.obs})` : ''}
+                                          </td>
+                                          <td className="py-1.5 px-2 text-right font-mono font-bold text-black">
+                                            - R$ {Number(troca.valor_avaliacao || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+
+                              {/* Totais */}
+                              <div className="flex justify-end pt-1">
+                                <div className="w-72 space-y-1 text-[11px] text-black">
+                                  <div className="flex justify-between">
+                                    <span>Subtotal dos Produtos:</span>
+                                    <span className="font-mono font-semibold">R$ {subtotalExibido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                                  </div>
+                                  {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
+                                    <div className="flex justify-between font-semibold">
+                                      <span>Abatimento por Troca:</span>
+                                      <span className="font-mono">- R$ {Number(fin.desconto_troca || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                                    </div>
+                                  )}
+                                  <div className="flex justify-between">
+                                    <span>Forma de Pagamento:</span>
+                                    <span className="font-mono font-bold uppercase">{descricaoPagamento}</span>
+                                  </div>
+                                  {parcelamentoTexto && (
+                                    <div className="flex justify-between">
+                                      <span>Parcelamento:</span>
+                                      <span className="font-mono font-semibold">{parcelamentoTexto}</span>
+                                    </div>
+                                  )}
+                                  <div className="border-t-2 border-black pt-1.5 mt-1 flex justify-between text-xs font-extrabold text-black">
+                                    <span>VALOR TOTAL PAGO:</span>
+                                    <span className="font-mono text-sm">R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Termo de Garantia */}
+                              <div className="border border-black rounded p-2.5 print:p-2 bg-white text-black print-avoid-break">
+                                <div className="text-[10.5px] print:text-[10px] font-black uppercase text-black mb-1">
+                                  TERMO DE GARANTIA LEGAL E CONDIÇÕES DE RECEBIMENTO
+                                </div>
+                                <p className="text-[10px] print:text-[9px] text-black leading-relaxed print:leading-snug whitespace-pre-wrap">
+                                  {textoGarantiaExibido}
+                                </p>
+                              </div>
+
+                              {/* Campos de Assinatura (Loja / Vendedor & Cliente) */}
+                              <div className="mt-6 print:mt-3 pt-4 print:pt-2 border-t border-black print-avoid-break">
+                                <div className="grid grid-cols-2 gap-8 text-center text-[11px] print:text-[10px] text-black">
+                                  <div>
+                                    <div className="border-b border-black pb-8 print:pb-6 mb-1.5" />
+                                    <p className="font-bold text-black uppercase">{nomeLoja}</p>
+                                    <p className="text-[9.5px] text-zinc-700 print:text-black">VENDEDOR(A): {nomeVendedorUpper}</p>
+                                  </div>
+                                  <div>
+                                    <div className="border-b border-black pb-8 print:pb-6 mb-1.5" />
+                                    <p className="font-bold text-black uppercase">
+                                      {nomeCliente !== 'CONSUMIDOR FINAL' ? nomeCliente : 'Assinatura do Cliente / Recebedor'}
+                                    </p>
+                                    <p className="text-[9.5px] text-zinc-700 print:text-black">
+                                      {clienteDocBruto ? `CPF/CNPJ: ${clienteCpfCnpj}` : 'Declaro ter conferido e recebido o produto em perfeitas condições'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <p className="text-[8.5px] text-center text-zinc-600 print:text-black mt-3">
+                                  Documento emitido para conferência e garantia de compra · Zênite OS
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* =====================================================================
+                        COLUNA DIREITA: PAINEL FIXO DE CONTROLE, CLIENTE, CHIPS & AÇÕES
+                       ===================================================================== */}
+                    <div
+                      className={`${
+                        formatoImpressao === 'a4' ? 'lg:col-span-5' : 'lg:col-span-6'
+                      } bg-[#111114] p-5 sm:p-6 flex flex-col justify-between gap-4 lg:overflow-y-auto print:hidden`}
+                    >
+                      <div className="space-y-4">
+                        {/* Cabeçalho do Painel Direito */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
+                                {isAvista ? 'Recibo à Vista (80mm)' : 'Comprovante de Venda'}
+                              </h3>
+                              {isSegundaVia && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                  2ª Via
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-zinc-400 font-mono mt-0.5">
+                              Pedido #{idVendaFormatado} · R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setPdvReciboAtivo(false)}
+                            className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 hover:border-red-500/50 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                            title="Fechar"
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+
+                        {/* 1. Card do Cliente + Botão Vincular / Alterar Cliente */}
+                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                              <User size={13} className="text-[#7c3aed]" />
+                              Cliente Vinculado
                             </span>
-                            <p className="font-bold text-sm print:text-xs text-black">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVincularClienteReciboAberto(prev => !prev);
+                                setModoNovoCliRecibo(false);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#7c3aed]/15 hover:bg-[#7c3aed]/25 border border-[#7c3aed]/40 text-purple-300 transition-all cursor-pointer"
+                            >
+                              <UserPlus size={12} />
+                              Vincular / Alterar Cliente
+                            </button>
+                          </div>
+
+                          <div className="space-y-0.5">
+                            <p className="text-sm font-bold text-white uppercase truncate" title={nomeCliente}>
                               {nomeCliente}
                             </p>
-                            {Boolean(clienteCpfCnpj) && (
-                              <p className="text-xs print:text-[10px] text-black">
-                                <strong className="font-bold">CPF/CNPJ:</strong> {clienteCpfCnpj}
-                              </p>
-                            )}
-                            {Boolean(clienteTelefone) && (
-                              <p className="text-xs print:text-[10px] text-black">
-                                <strong className="font-bold">Telefone:</strong> {clienteTelefone}
-                              </p>
-                            )}
-                            {Boolean(clienteEmail) && (
-                              <p className="text-xs print:text-[10px] text-black">
-                                <strong className="font-bold">E-mail:</strong> {clienteEmail}
-                              </p>
-                            )}
+                            <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-mono text-zinc-400">
+                              <span>CPF/CNPJ: <strong className="text-zinc-200">{clienteCpfCnpj}</strong></span>
+                              <span>•</span>
+                              <span>Tel: <strong className="text-zinc-200">{clienteTelefone}</strong></span>
+                            </div>
                           </div>
 
-                          {/* Dados da Operação */}
-                          <div className="border border-black rounded-lg p-3 print:p-2 bg-white text-black space-y-1 print:space-y-0.5">
-                            <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block border-b border-black pb-1 print:pb-0.5">
-                              Dados da Operação Comercial
-                            </span>
-                            <p className="text-xs print:text-[10px] text-black">
-                              <strong className="font-bold">Vendedor(a):</strong> {nomeVendedor}
-                            </p>
-                            <p className="text-xs print:text-[10px] text-black">
-                              <strong className="font-bold">Filial Emissora:</strong> {nomeLoja}
-                            </p>
-                            <p className="text-xs print:text-[10px] text-black">
-                              <strong className="font-bold">Tipo de Documento:</strong> {isAvista ? 'Venda À Vista (Simplificado)' : 'Venda Detalhada'}
-                            </p>
-                            {pdvReciboDados.is_trainee && (
-                              <p className="text-xs print:text-[10px] font-semibold text-black">
-                                Atendimento com participação de Trainee
-                              </p>
-                            )}
-                          </div>
+                          {/* Gaveta Inline para Buscar ou Cadastrar Cliente */}
+                          {vincularClienteReciboAberto && (
+                            <div className="pt-2.5 border-t border-white/10 space-y-2.5 animate-fadeIn">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10.5px] font-bold text-purple-300">
+                                  {modoNovoCliRecibo ? 'Cadastro Rápido de Cliente' : 'Selecionar Cliente Cadastrado'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setModoNovoCliRecibo(prev => !prev)}
+                                  className="text-[10.5px] font-bold text-[#10b981] hover:underline cursor-pointer"
+                                >
+                                  {modoNovoCliRecibo ? 'Buscar existente' : '+ Novo cliente'}
+                                </button>
+                              </div>
+
+                              {!modoNovoCliRecibo ? (
+                                <div className="space-y-2">
+                                  <div className="relative">
+                                    <Search size={13} className="absolute left-2.5 top-2.5 text-zinc-500" />
+                                    <input
+                                      type="text"
+                                      value={buscaClienteRecibo}
+                                      onChange={(e) => setBuscaClienteRecibo(e.target.value)}
+                                      placeholder="Buscar por nome, CPF/CNPJ ou telefone..."
+                                      className="w-full bg-[#0b0b0e] border border-white/10 focus:border-[#7c3aed] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white outline-none"
+                                    />
+                                  </div>
+                                  <div className="max-h-36 overflow-y-auto divide-y divide-white/5 border border-white/10 rounded-lg bg-[#0b0b0e]">
+                                    {clientesFiltradosRecibo.length === 0 ? (
+                                      <p className="p-2.5 text-[11px] text-zinc-500 text-center">Nenhum cliente encontrado.</p>
+                                    ) : (
+                                      clientesFiltradosRecibo.map(c => (
+                                        <button
+                                          key={c.id}
+                                          type="button"
+                                          disabled={salvandoVinculoCliRecibo}
+                                          onClick={() => handleVincularClienteNoRecibo(c)}
+                                          className="w-full px-3 py-2 text-left hover:bg-[#7c3aed]/15 transition-colors flex items-center justify-between gap-2 cursor-pointer disabled:opacity-50"
+                                        >
+                                          <div className="min-w-0">
+                                            <p className="text-xs font-bold text-zinc-100 truncate">{c.nome}</p>
+                                            <p className="text-[10px] font-mono text-zinc-400 truncate">
+                                              {c.cpf_cnpj || c.cpf || 'Sem doc'} {c.telefone ? `· ${c.telefone}` : ''}
+                                            </p>
+                                          </div>
+                                          <span className="text-[10px] font-bold text-purple-300 shrink-0">Vincular</span>
+                                        </button>
+                                      ))
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <form onSubmit={handleCriarEVincularClienteRecibo} className="space-y-2">
+                                  <input
+                                    type="text"
+                                    required
+                                    placeholder="Nome completo"
+                                    value={novoCliReciboNome}
+                                    onChange={(e) => setNovoCliReciboNome(e.target.value)}
+                                    className="w-full bg-[#0b0b0e] border border-white/10 focus:border-[#7c3aed] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                                  />
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      type="text"
+                                      required
+                                      placeholder="CPF ou CNPJ"
+                                      value={novoCliReciboDoc}
+                                      onChange={(e) => setNovoCliReciboDoc(e.target.value)}
+                                      className="w-full bg-[#0b0b0e] border border-white/10 focus:border-[#7c3aed] rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none"
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="WhatsApp (DDD + Nº)"
+                                      value={novoCliReciboTel}
+                                      onChange={(e) => setNovoCliReciboTel(e.target.value)}
+                                      className="w-full bg-[#0b0b0e] border border-white/10 focus:border-[#7c3aed] rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none"
+                                    />
+                                  </div>
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setVincularClienteReciboAberto(false)}
+                                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 text-zinc-400 hover:text-white cursor-pointer"
+                                    >
+                                      Cancelar
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      disabled={salvandoVinculoCliRecibo}
+                                      className="px-3 py-1 rounded-lg text-[11px] font-bold bg-[#10b981] hover:bg-emerald-500 text-zinc-950 cursor-pointer disabled:opacity-50"
+                                    >
+                                      {salvandoVinculoCliRecibo ? 'Salvando...' : 'Salvar e Vincular'}
+                                    </button>
+                                  </div>
+                                </form>
+                              )}
+                            </div>
+                          )}
                         </div>
 
-                        {/* 4. Tabela de Produtos (100% de largura, text-black, sem tons claros) */}
-                        <div className="space-y-1 print:space-y-0.5">
-                          <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block">
-                            Produtos / Itens Adquiridos
-                          </span>
-                          <table className="w-full border-collapse text-left text-xs print:text-[10.5px]">
-                            <thead>
-                              <tr className="bg-zinc-100 print:bg-transparent border-y-2 border-black text-[11px] print:text-[9.5px] font-bold uppercase text-black">
-                                <th className="py-2.5 print:py-1 px-3 print:px-2 w-12 text-center text-black">ITEM</th>
-                                <th className="py-2.5 print:py-1 px-3 print:px-2 text-black">PRODUTO / IMEI</th>
-                                <th className="py-2.5 print:py-1 px-3 print:px-2 w-16 text-center text-black">QTD</th>
-                                <th className="py-2.5 print:py-1 px-3 print:px-2 w-32 text-right text-black">VALOR UNIT.</th>
-                                <th className="py-2.5 print:py-1 px-3 print:px-2 w-32 text-right text-black">TOTAL</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-zinc-300 print:divide-zinc-400">
-                              {itens.map((item, idx) => {
-                                const nomeProduto = item.nome || item.produto_nome || item.descricao || item.produto?.nome || venda.produto_nome || 'Produto';
-                                const imeiProduto = item.imei || item.serial || item.numero_serie || item.produto?.imei || venda.imei || null;
-                                const corProduto = item.cor || item.produto?.cor || null;
-                                const itemQtd = Number(item.quantidade ?? item.qtd ?? 1) || 1;
-                                const precoUnitario = Number(
-                                  item.preco_unitario ||
-                                  item.valor_unitario ||
-                                  item.preco_venda ||
-                                  item.preco ||
-                                  item.valor ||
-                                  item.preco_unitario_vendido ||
-                                  (item.subtotal && itemQtd ? item.subtotal / itemQtd : 0) ||
-                                  (item.valor_total && itemQtd ? item.valor_total / itemQtd : 0) ||
-                                  (item.total && itemQtd ? item.total / itemQtd : 0) ||
-                                  item.preco_base ||
-                                  item.preco_original ||
-                                  0
-                                );
-                                const subtotalItem = Number(
-                                  item.subtotal ||
-                                  item.total ||
-                                  item.valor_total ||
-                                  (precoUnitario * itemQtd)
-                                );
-                                return (
-                                  <tr key={idx} className="print-item-linha print-avoid-break">
-                                    <td className="py-2.5 print:py-1 px-3 print:px-2 text-center font-bold text-black">
-                                      {idx + 1}
-                                    </td>
-                                    <td className="py-2.5 print:py-1 px-3 print:px-2">
-                                      <span className="font-bold text-black text-xs print:text-[10.5px] block leading-tight">
-                                        {nomeProduto}
-                                      </span>
-                                      <div className="text-[11px] print:text-[9.5px] font-mono text-zinc-800 leading-tight">
-                                        {imeiProduto && <span>IMEI: {imeiProduto} </span>}
-                                        {corProduto && <span>• Cor: {corProduto}</span>}
-                                      </div>
-                                    </td>
-                                    <td className="py-2.5 print:py-1 px-3 print:px-2 text-center font-medium text-black">
-                                      {itemQtd} un.
-                                    </td>
-                                    <td className="py-2.5 print:py-1 px-3 print:px-2 text-right font-mono text-black">
-                                      R$ {precoUnitario.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                    </td>
-                                    <td className="py-2.5 print:py-1 px-3 print:px-2 text-right font-mono font-bold text-black">
-                                      R$ {subtotalItem.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-
-                        {/* Aparelhos Recebidos na Troca se houver */}
-                        {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
-                          <div className="space-y-1 print:space-y-0.5">
-                            <span className="text-[10px] print:text-[9px] font-bold uppercase tracking-wider text-black block">
-                              Aparelho(s) Recebido(s) na Troca (Trade-in)
+                        {/* 2. Chips de Cópia Rápida: IMEI e Chave NF-e */}
+                        {(imeiPrincipalRecibo || chaveNfeRecibo) && (
+                          <div className="space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 block">
+                              Cópia Rápida
                             </span>
-                            <table className="w-full border-collapse text-left text-xs print:text-[10px] border border-black rounded-lg overflow-hidden">
-                              <thead>
-                                <tr className="bg-zinc-100 print:bg-transparent border-b border-black text-[10px] print:text-[9px] font-bold uppercase text-black">
-                                  <th className="py-2 print:py-1 px-3 print:px-2 text-black">APARELHO</th>
-                                  <th className="py-2 print:py-1 px-3 print:px-2 text-black">IMEI</th>
-                                  <th className="py-2 print:py-1 px-3 print:px-2 text-black">ESTADO / BATERIA</th>
-                                  <th className="py-2 print:py-1 px-3 print:px-2 text-right text-black">VALOR DEDUZIDO</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-zinc-300 print:divide-zinc-400">
-                                {pdvReciboDados.trocas.map((troca, idx) => (
-                                  <tr key={idx}>
-                                    <td className="py-2 print:py-1 px-3 print:px-2 font-bold text-black">{troca.nome}</td>
-                                    <td className="py-2 print:py-1 px-3 print:px-2 font-mono text-zinc-800">{troca.imei}</td>
-                                    <td className="py-2 print:py-1 px-3 print:px-2 text-zinc-800">
-                                      Cor: {troca.cor} · Bateria: {troca.bateria}% {troca.obs ? `(${troca.obs})` : ''}
-                                    </td>
-                                    <td className="py-2 print:py-1 px-3 print:px-2 text-right font-mono font-bold text-black">
-                                      - R$ {Number(troca.valor_avaliacao || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
+                            <div className="flex flex-wrap gap-2">
+                              {imeiPrincipalRecibo && (
+                                <button
+                                  type="button"
+                                  onClick={() => copiarChipRecibo('imei', imeiPrincipalRecibo)}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold border transition-all cursor-pointer ${
+                                    reciboChipCopiado === 'imei'
+                                      ? 'bg-[#10b981]/20 border-[#10b981]/50 text-[#10b981]'
+                                      : 'bg-[#17171c] hover:bg-zinc-800 border-white/10 text-zinc-200'
+                                  }`}
+                                  title="Copiar IMEI"
+                                >
+                                  <Smartphone size={12} className="text-[#7c3aed]" />
+                                  <span>IMEI: {imeiPrincipalRecibo}</span>
+                                  {reciboChipCopiado === 'imei' ? <Check size={12} /> : <Copy size={11} className="text-zinc-400" />}
+                                </button>
+                              )}
+
+                              {chaveNfeRecibo && (
+                                <button
+                                  type="button"
+                                  onClick={() => copiarChipRecibo('nfe', chaveNfeRecibo)}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold border transition-all cursor-pointer ${
+                                    reciboChipCopiado === 'nfe'
+                                      ? 'bg-[#10b981]/20 border-[#10b981]/50 text-[#10b981]'
+                                      : 'bg-[#17171c] hover:bg-zinc-800 border-white/10 text-zinc-200'
+                                  }`}
+                                  title="Copiar Chave de Acesso da NF-e"
+                                >
+                                  <Key size={12} className="text-[#10b981]" />
+                                  <span>Chave NF-e: {chaveNfeRecibo.slice(0, 8)}...{chaveNfeRecibo.slice(-4)}</span>
+                                  {reciboChipCopiado === 'nfe' ? <Check size={12} /> : <Copy size={11} className="text-zinc-400" />}
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )}
 
-                        {/* Totais e Pagamentos alinhados à direita */}
-                        <div className="flex justify-end pt-2 print:pt-1">
-                          <div className="w-80 print:w-72 space-y-1.5 print:space-y-0.5 text-xs print:text-[10.5px] text-black">
-                            <div className="flex justify-between text-black">
-                              <span>Subtotal dos Produtos:</span>
-                              <span className="font-mono font-semibold">R$ {subtotalExibido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                            </div>
-                            {pdvReciboDados.trocas && pdvReciboDados.trocas.length > 0 && (
-                              <div className="flex justify-between text-black font-semibold">
-                                <span>Abatimento por Troca:</span>
-                                <span className="font-mono">- R$ {Number(fin.desconto_troca || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                              </div>
+                        {/* 3. Card de Status da NF-e & Ajuste de Série/Nº */}
+                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                              <ShieldCheck size={13} className={pdvReciboDados.nfe_status === 'EMITIDA' ? 'text-[#10b981]' : 'text-zinc-500'} />
+                              Status Fiscal (NF-e)
+                            </span>
+                            {pdvReciboDados.nfe_status === 'EMITIDA' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-[#10b981]/15 text-[#10b981] border border-[#10b981]/35">
+                                <CheckCircle2 size={11} />
+                                Autorizada {pdvReciboDados.nfe_numero ? `· ${pdvReciboDados.nfe_serie ? `Série ${pdvReciboDados.nfe_serie} · ` : ''}Nº ${pdvReciboDados.nfe_numero}` : ''}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-zinc-800 text-zinc-400 border border-white/10">
+                                Não Emitida
+                              </span>
                             )}
-                            <div className="flex justify-between text-black">
-                              <span>Forma de Pagamento:</span>
-                              <span className="font-mono font-bold uppercase">{descricaoPagamento}</span>
-                            </div>
-                            {parcelamentoTexto && (
-                              <div className="flex justify-between text-black">
-                                <span>Parcelamento:</span>
-                                <span className="font-mono font-semibold">{parcelamentoTexto}</span>
-                              </div>
-                            )}
-                            <div className="border-t-2 border-black pt-2 print:pt-1 mt-2 print:mt-1 flex justify-between text-sm print:text-xs font-extrabold text-black">
-                              <span>VALOR TOTAL PAGO:</span>
-                              <span className="font-mono text-base print:text-sm">R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                            </div>
                           </div>
+
+                          {pdvReciboDados.nfe_status !== 'EMITIDA' && ['VENDEDOR', 'GERENTE'].includes(profile?.role) && (
+                            <p className="text-[11px] text-amber-300/90 bg-amber-950/20 border border-amber-800/30 rounded-lg px-2.5 py-1.5">
+                              Apenas administradores ou RH possuem permissão para emitir documentos fiscais.
+                            </p>
+                          )}
+
+                          {pdvReciboDados.nfe_status !== 'EMITIDA' && ['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(profile?.role) && (
+                            <div className="space-y-2">
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleEmitirNfePdv(pdvReciboDados)}
+                                  disabled={isFiscalLoading || salvandoNfeAjuste}
+                                  className="flex-1 bg-[#7c3aed]/20 hover:bg-[#7c3aed]/30 border border-[#7c3aed]/40 disabled:opacity-50 text-purple-200 font-bold py-2 px-3 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  {isFiscalLoading ? (
+                                    <>
+                                      <Loader2 size={13} className="animate-spin" /> Emitindo na SEFAZ...
+                                    </>
+                                  ) : (
+                                    <>
+                                      <FileText size={13} /> Emitir Nota Fiscal (NF-e)
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (nfeAjusteNumeracaoAberto) {
+                                      setNfeAjusteNumeracaoAberto(false);
+                                    } else {
+                                      abrirAjusteNumeracaoNfe(pdvReciboDados);
+                                    }
+                                  }}
+                                  disabled={isFiscalLoading || salvandoNfeAjuste}
+                                  className="px-2.5 py-2 rounded-lg text-[11px] font-bold bg-[#0b0b0e] hover:bg-zinc-900 border border-white/10 text-zinc-400 hover:text-zinc-100 transition-all cursor-pointer shrink-0"
+                                >
+                                  Ajustar Série / Nº
+                                </button>
+                              </div>
+
+                              {nfeAjusteNumeracaoAberto && (
+                                <div className="bg-[#0b0b0e] border border-[#7c3aed]/35 rounded-xl p-3 flex flex-col gap-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-purple-300">Ajuste Rápido de Numeração NF-e</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setNfeAjusteNumeracaoAberto(false)}
+                                      className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                                    >
+                                      Fechar
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <label className="flex flex-col gap-1 text-[10px] font-bold text-zinc-400 uppercase">
+                                      Série
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={nfeSerieAjuste}
+                                        onChange={(e) => setNfeSerieAjuste(e.target.value)}
+                                        className="bg-[#17171c] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#7c3aed]"
+                                      />
+                                    </label>
+                                    <label className="flex flex-col gap-1 text-[10px] font-bold text-zinc-400 uppercase">
+                                      Próximo Nº
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={nfeNumeroAjuste}
+                                        onChange={(e) => setNfeNumeroAjuste(e.target.value)}
+                                        className="bg-[#17171c] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#7c3aed]"
+                                      />
+                                    </label>
+                                  </div>
+                                  <div className="flex gap-2 justify-end pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSalvarAjusteNumeracaoNfe(false)}
+                                      disabled={salvandoNfeAjuste || isFiscalLoading}
+                                      className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 cursor-pointer disabled:opacity-50"
+                                    >
+                                      {salvandoNfeAjuste ? 'Salvando...' : 'Salvar'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSalvarAjusteNumeracaoNfe(true)}
+                                      disabled={salvandoNfeAjuste || isFiscalLoading}
+                                      className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#7c3aed] hover:bg-[#6d28d9] text-white cursor-pointer disabled:opacity-50"
+                                    >
+                                      {salvandoNfeAjuste || isFiscalLoading ? 'Processando...' : 'Salvar e Emitir'}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
 
-                        {/* 4. BLOCO "TERMO DE GARANTIA E CONDIÇÕES DE COMPRA" (Alto Contraste P&B) */}
-                        <div className="border border-black rounded p-3 print:p-2 bg-white text-black my-4 print:my-1.5 print:border-black print:bg-white print-avoid-break">
-                          <div className="text-xs print:text-[10px] font-black uppercase text-black flex items-center gap-1.5 mb-1 print:mb-0.5">
-                            <span>🛡️ TERMO DE GARANTIA LEGAL</span>
-                          </div>
-                          <p className="text-[11px] print:text-[9px] text-black font-normal leading-relaxed print:leading-snug whitespace-pre-wrap">
-                            {textoGarantiaExibido}
-                          </p>
-                        </div>
+                        {/* 4. Botões Principais de Ação (sem emojis duplicados) */}
+                        <div className="space-y-2.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormatoImpressao('termica');
+                              setReciboAnimKey(prev => prev + 1);
+                              dispararImpressao('termica');
+                            }}
+                            className="w-full py-3 px-4 rounded-xl text-xs font-bold bg-[#7c3aed] hover:bg-[#6d28d9] text-white shadow-lg shadow-[#7c3aed]/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <Printer size={15} />
+                            <span>Imprimir Térmica (80mm)</span>
+                          </button>
 
-                        {/* Campo para Assinatura do Cliente */}
-                        <div className="mt-8 print:mt-3 pt-4 print:pt-2 border-t border-black print-avoid-break">
-                          <div className="grid grid-cols-2 gap-12 print:gap-8 text-center text-xs print:text-[10px] text-black">
-                            <div>
-                              <div className="border-b border-black pb-10 print:pb-6 mb-2 print:mb-1"></div>
-                              <p className="font-bold text-black">{nomeLoja}</p>
-                              <p className="text-[10px] print:text-[9px] text-zinc-700 print:text-black">Vendedor(a): {nomeVendedor}</p>
-                            </div>
-                            <div>
-                              <div className="border-b border-black pb-10 print:pb-6 mb-2 print:mb-1"></div>
-                              <p className="font-bold text-black">
-                                {nomeCliente !== 'Consumidor Final' ? nomeCliente : 'Assinatura do Cliente / Recebido'}
-                              </p>
-                              <p className="text-[10px] print:text-[9px] text-zinc-700 print:text-black">
-                                {clienteCpfCnpj && clienteCpfCnpj !== 'Não informado' ? `CPF/CNPJ: ${clienteCpfCnpj}` : 'Recebido em perfeitas condições'}
-                              </p>
-                            </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (pdvReciboDados.nfe_status === 'EMITIDA' && (pdvReciboDados.nfe_pdf_url || pdvReciboDados.nfe_id)) {
+                                  setChaveNfeCopiada(false);
+                                  setModalNfePdf({
+                                    chave: pdvReciboDados.nfe_id,
+                                    pdfUrl: pdvReciboDados.nfe_pdf_url,
+                                    xmlUrl: pdvReciboDados.nfe_xml_url || null,
+                                    xmlConteudo: pdvReciboDados.nfe_xml_conteudo || null,
+                                    numero: pdvReciboDados.nfe_numero,
+                                    serie: pdvReciboDados.nfe_serie,
+                                    protocolo: pdvReciboDados.nfe_protocolo || null,
+                                    ambiente: pdvReciboDados.nfe_ambiente || Number(fiscalAmbiente || 2),
+                                    reciboDados: pdvReciboDados
+                                  });
+                                } else if (['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(profile?.role)) {
+                                  handleEmitirNfePdv(pdvReciboDados);
+                                } else {
+                                  showToast('NF-e ainda não foi emitida para esta venda.', 'warning');
+                                }
+                              }}
+                              disabled={isFiscalLoading}
+                              className="py-2.5 px-3 rounded-xl text-xs font-bold bg-[#17171c] hover:bg-zinc-800 border border-white/10 text-zinc-100 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                            >
+                              <FileText size={14} className="text-[#7c3aed]" />
+                              <span>Ver DANFE / Opções NF-e</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={handleEnviarReciboWhatsApp}
+                              className="py-2.5 px-3 rounded-xl text-xs font-bold bg-[#10b981]/15 hover:bg-[#10b981]/25 border border-[#10b981]/40 text-[#10b981] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                            >
+                              <MessageCircle size={14} />
+                              <span>Enviar WhatsApp</span>
+                            </button>
                           </div>
-                          <p className="text-[9px] print:text-[8px] text-center text-zinc-600 print:text-black mt-4 print:mt-1.5">
-                            Documento emitido para conferência e garantia de compra · Zênite OS
-                          </p>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (formatoImpressao !== 'a4') {
+                                setFormatoImpressao('a4');
+                                setA4AnimKey(prev => prev + 1);
+                              } else {
+                                dispararImpressao('a4');
+                              }
+                            }}
+                            className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                              formatoImpressao === 'a4'
+                                ? 'bg-white text-zinc-950 border-white shadow-md'
+                                : 'bg-[#17171c] hover:bg-zinc-800 border-white/10 text-zinc-200'
+                            }`}
+                          >
+                            <ClipboardList size={14} className={formatoImpressao === 'a4' ? 'text-[#7c3aed]' : 'text-purple-400'} />
+                            <span>{formatoImpressao === 'a4' ? 'Imprimir Termo / Relatório (A4)' : 'Termo / Relatório (A4)'}</span>
+                          </button>
                         </div>
                       </div>
-                    )}
-                  </>
+
+                      {/* Rodapé Fixo do Painel Direito */}
+                      <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-zinc-500">
+                          Vendedor: <strong className="text-zinc-300">{nomeVendedorUpper}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPdvReciboAtivo(false)}
+                          className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 hover:text-white text-xs font-bold transition-all cursor-pointer"
+                        >
+                          Fechar e Novo Pedido
+                        </button>
+                      </div>
+                    </div>
+
+                  </div>
                 );
               })()}
-
-              {/* Botões de Ação na Tela (conforme Item 4 do user request) */}
-              <div className="flex flex-col gap-2 pt-2 print:hidden border-t border-border/60">
-                {pdvReciboDados.nfe_status === 'EMITIDA' ? (
-                  <div className="flex flex-col sm:flex-row gap-2 w-full">
-                    <div className="flex-1 bg-green-950/30 border border-green-800/50 text-green-400 font-bold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-sm">
-                      <CheckCircle2 size={15} /> NF-e Autorizada {pdvReciboDados.nfe_numero ? `(${pdvReciboDados.nfe_serie ? `Série ${pdvReciboDados.nfe_serie} · ` : ''}Nº ${pdvReciboDados.nfe_numero})` : ''}
-                    </div>
-                    {(pdvReciboDados.nfe_pdf_url || pdvReciboDados.nfe_id) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChaveNfeCopiada(false);
-                          setModalNfePdf({
-                            chave: pdvReciboDados.nfe_id,
-                            pdfUrl: pdvReciboDados.nfe_pdf_url,
-                            xmlUrl: pdvReciboDados.nfe_xml_url || null,
-                            xmlConteudo: pdvReciboDados.nfe_xml_conteudo || null,
-                            numero: pdvReciboDados.nfe_numero,
-                            serie: pdvReciboDados.nfe_serie,
-                            protocolo: pdvReciboDados.nfe_protocolo || null,
-                            ambiente: pdvReciboDados.nfe_ambiente || Number(fiscalAmbiente || 2),
-                            reciboDados: pdvReciboDados
-                          });
-                        }}
-                        className="bg-[#7c3aed] hover:bg-[#6d28d9] border border-purple-500/50 text-xs font-bold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 text-white shadow-md shadow-[#7c3aed]/30 cursor-pointer"
-                      >
-                        <FileText size={14} /> 📄 Ver DANFE / Opções NF-e
-                      </button>
-                    )}
-                  </div>
-                ) : ['VENDEDOR', 'GERENTE'].includes(profile?.role) ? (
-                  <div className="w-full bg-[#111111] border border-red-950/30 text-red-400 text-center py-2.5 px-4 rounded text-[11px] font-semibold">
-                    Apenas administradores ou RH possuem permissão para emitir documentos fiscais
-                  </div>
-                ) : ['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(profile?.role) ? (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleEmitirNfePdv(pdvReciboDados)}
-                        disabled={isFiscalLoading || salvandoNfeAjuste}
-                        className="flex-1 bg-[#6A0DAD] hover:bg-[#500885] disabled:bg-[#111111] disabled:text-gray-650 text-white font-bold py-2.5 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-[#6A0DAD]/20 cursor-pointer"
-                      >
-                        {isFiscalLoading ? (
-                          <>
-                            <Loader2 size={14} className="animate-spin" /> Emitindo Nota Fiscal no SEFAZ...
-                          </>
-                        ) : (
-                          <>
-                            <FileText size={14} /> Emitir Nota Fiscal (NF-e)
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (nfeAjusteNumeracaoAberto) {
-                            setNfeAjusteNumeracaoAberto(false);
-                          } else {
-                            abrirAjusteNumeracaoNfe(pdvReciboDados);
-                          }
-                        }}
-                        disabled={isFiscalLoading || salvandoNfeAjuste}
-                        className="px-3 py-2.5 rounded-xl text-[11px] font-bold bg-[#141418] hover:bg-[#1e1e26] border border-border/80 text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0"
-                        title="Ajustar Série ou Próximo Número da NF-e para esta filial"
-                      >
-                        Ajustar Série / Nº
-                      </button>
-                    </div>
-
-                    {nfeAjusteNumeracaoAberto && (
-                      <div className="bg-[#121218] border border-purple-500/30 rounded-xl p-3 flex flex-col gap-2 text-left">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-purple-300">Ajuste Rápido de Numeração NF-e</span>
-                          <button
-                            type="button"
-                            onClick={() => setNfeAjusteNumeracaoAberto(false)}
-                            className="text-[11px] text-text-muted hover:text-text-main cursor-pointer"
-                          >
-                            Fechar
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="flex flex-col gap-1 text-[10px] font-bold text-text-muted uppercase">
-                            Série
-                            <input
-                              type="number"
-                              min={1}
-                              value={nfeSerieAjuste}
-                              onChange={(e) => setNfeSerieAjuste(e.target.value)}
-                              className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-text-main focus:outline-none focus:border-purple-500"
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1 text-[10px] font-bold text-text-muted uppercase">
-                            Próximo Nº
-                            <input
-                              type="number"
-                              min={1}
-                              value={nfeNumeroAjuste}
-                              onChange={(e) => setNfeNumeroAjuste(e.target.value)}
-                              className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-text-main focus:outline-none focus:border-purple-500"
-                            />
-                          </label>
-                        </div>
-                        <div className="flex gap-2 justify-end pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handleSalvarAjusteNumeracaoNfe(false)}
-                            disabled={salvandoNfeAjuste || isFiscalLoading}
-                            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#1b1b24] hover:bg-[#252532] border border-border text-text-main cursor-pointer disabled:opacity-50"
-                          >
-                            {salvandoNfeAjuste ? 'Salvando...' : 'Salvar'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSalvarAjusteNumeracaoNfe(true)}
-                            disabled={salvandoNfeAjuste || isFiscalLoading}
-                            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#6A0DAD] hover:bg-[#500885] text-white cursor-pointer disabled:opacity-50"
-                          >
-                            {salvandoNfeAjuste || isFiscalLoading ? 'Processando...' : 'Salvar e Emitir'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap gap-2 w-full pt-1">
-                  <button
-                    type="button"
-                    onClick={() => dispararImpressao('termica')}
-                    className={`flex-1 min-w-[190px] py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer border ${formatoImpressao === 'termica'
-                      ? 'bg-zinc-900 hover:bg-zinc-800 text-white border-zinc-600 shadow-md ring-1 ring-zinc-500'
-                      : 'bg-zinc-950/80 hover:bg-zinc-900 text-zinc-300 border-zinc-800'
-                      }`}
-                  >
-                    <Printer size={15} />
-                    🖨️ Imprimir Térmica (80mm)
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => dispararImpressao('a4')}
-                    className={`flex-1 min-w-[190px] py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer border ${formatoImpressao === 'a4'
-                      ? 'bg-[#6A0DAD] hover:bg-[#500885] text-white border-[#8B2BE2]/50 shadow-md shadow-[#6A0DAD]/20 ring-1 ring-[#8B2BE2]'
-                      : 'bg-[#6A0DAD]/20 hover:bg-[#6A0DAD]/30 text-[#A78BFA] border-[#6A0DAD]/40'
-                      }`}
-                  >
-                    <FileText size={15} />
-                    📄 Imprimir Relatório / Termo (A4)
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPdvReciboAtivo(false)}
-                    className="w-full sm:w-auto px-5 py-3 bg-surface hover:bg-surface-elevated border border-border text-muted-foreground hover:text-foreground text-xs font-bold rounded-xl transition-all cursor-pointer"
-                  >
-                    Fechar e Novo Pedido
-                  </button>
-                </div>
-              </div>
-
             </div>
           </div>
         )}
@@ -33128,800 +33740,142 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           </div>
         )}
 
-        {/* MODAL DE CONFIRMAÇÃO NF-E SPLIT-VIEW (CONTROLES + MINI-DANFE VISUAL) */}
-        {modalNfePdf && (() => {
-          const vendaCtx = modalNfePdf.reciboDados || pdvReciboDados || {};
-          const chaveBruta = String(modalNfePdf.chave || vendaCtx.nfe_id || '').trim();
-          const chaveDigitos = chaveBruta.replace(/\D/g, '');
-          const chaveFormatada = chaveDigitos
-            ? chaveDigitos.replace(/(\d{4})(?=\d)/g, '$1 ')
-            : (chaveBruta || '---');
+        {/* MODAL PARA VISUALIZAR E BAIXAR O PDF DA NOTA FISCAL (DANFE) */}
+        {modalNfePdf && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-fadeIn font-sans">
+            <div className="bg-card text-card-foreground border border-border rounded-2xl max-w-2xl w-full p-6 sm:p-7 space-y-6 shadow-2xl relative animate-scaleIn">
 
-          // Extrair série e número da chave de 44 dígitos caso não informados explicitamente
-          const serieExtraidaChave = chaveDigitos.length === 44 ? String(parseInt(chaveDigitos.slice(22, 25), 10) || 2) : null;
-          const numExtraidoChave = chaveDigitos.length === 44 ? String(parseInt(chaveDigitos.slice(25, 34), 10) || '') : null;
+              {/* Botão de Fechar */}
+              <button
+                type="button"
+                onClick={() => setModalNfePdf(null)}
+                className="absolute right-4 top-4 p-1.5 rounded-lg bg-surface border border-border hover:border-destructive text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
+                title="Fechar"
+              >
+                <X size={16} />
+              </button>
 
-          const numeroNfe = modalNfePdf.numero || vendaCtx.nfe_numero || numExtraidoChave || '---';
-          const serieNfe = modalNfePdf.serie || vendaCtx.nfe_serie || serieExtraidaChave || '2';
-          const protocoloNfe = modalNfePdf.protocolo || vendaCtx.nfe_protocolo || 'Autorizado SEFAZ';
-          const ambienteNfe = Number(modalNfePdf.ambiente || vendaCtx.nfe_ambiente || fiscalAmbiente || 2);
-          const isProducao = ambienteNfe === 1;
+              {/* Cabeçalho de Sucesso */}
+              <div className="text-center space-y-2">
+                <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto shadow-lg shadow-emerald-950/30">
+                  <CheckCircle2 size={32} />
+                </div>
+                <h3 className="text-xl font-extrabold text-foreground tracking-tight">
+                  NF-e Emitida com Sucesso!
+                </h3>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  A Nota Fiscal Eletrônica (Modelo 55) foi homologada pela SEFAZ. Você pode baixar o PDF da DANFE ou abrir diretamente no navegador.
+                </p>
+              </div>
 
-          // Resolver dados do Emitente (Filial / Monkey Shop)
-          const filialCadastradaNfe = (filiais || []).find(f => String(f.id) === String(vendaCtx.filial_id || activeFilialId || profile?.filial_id));
-          const emitenteInfo = resolverDadosFilial({
-            nome: vendaCtx.filial_nome || filialCadastradaNfe?.nome || company?.nome || 'Monkey Shop',
-            cnpj: vendaCtx.filial_cnpj || filialCadastradaNfe?.cnpj || fiscalCnpj || company?.cnpj || '',
-            endereco: vendaCtx.filial_endereco || filialCadastradaNfe?.endereco || '',
-            telefone: vendaCtx.filial_telefone || filialCadastradaNfe?.telefone || '',
-            logo_url: vendaCtx.filial_logo || filialCadastradaNfe?.logo_url || null
-          }, vendaCtx.filial_nome || filialCadastradaNfe?.nome || 'Monkey Shop');
+              {/* Box com Chave de Acesso */}
+              <div className="bg-surface-elevated/60 border border-border/80 rounded-xl p-3.5 space-y-1.5 text-center">
+                <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
+                  Chave de Acesso SEFAZ
+                </span>
+                <span className="font-mono font-bold text-xs sm:text-sm text-primary break-all select-all block bg-surface/80 py-1.5 px-2 rounded-lg border border-border/60">
+                  {modalNfePdf.chave || '---'}
+                </span>
+              </div>
 
-          const emitenteNome = emitenteInfo?.nome || 'MONKEY SHOP';
-          const emitenteCnpj = emitenteInfo?.cnpj || fiscalCnpj || '---';
-          const emitenteEndereco = emitenteInfo?.endereco || 'Marabá - PA';
-          const emitenteTelefone = emitenteInfo?.telefone || '';
+              {/* Ações: Baixar PDF / Abrir em Nova Aba */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = String(modalNfePdf.pdfUrl || '').trim();
+                    if (!url) return;
+                    const isSafeScheme =
+                      url.startsWith('https://') ||
+                      url.startsWith('http://') ||
+                      url.startsWith('blob:') ||
+                      url.startsWith('data:application/pdf;base64,');
+                    if (!isSafeScheme) return;
+                    if (url.startsWith('data:application/pdf;base64,')) {
+                      try {
+                        const byteCharacters = atob(url.split(',')[1]);
+                        const byteNumbers = new Array(byteCharacters.length);
+                        for (let i = 0; i < byteCharacters.length; i++) {
+                          byteNumbers[i] = byteCharacters.charCodeAt(i);
+                        }
+                        const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
+                        const blobUrl = URL.createObjectURL(blob);
+                        const link = document.createElement('a');
+                        link.href = blobUrl;
+                        link.download = `DANFE_${modalNfePdf.chave || 'NFE'}.pdf`;
+                        document.body.appendChild(link);
+                        link.click();
+                        document.body.removeChild(link);
+                      } catch (e) {
+                        const link = document.createElement('a');
+                        link.href = url;
+                        link.download = `DANFE_${modalNfePdf.chave || 'NFE'}.pdf`;
+                        link.click();
+                      }
+                    } else {
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = `DANFE_${modalNfePdf.chave || 'NFE'}.pdf`;
+                      link.target = '_blank';
+                      link.rel = 'noopener noreferrer';
+                      document.body.appendChild(link);
+                      link.click();
+                      document.body.removeChild(link);
+                    }
+                  }}
+                  className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl transition-all shadow-lg shadow-emerald-950/30 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Download size={16} /> Baixar DANFE em PDF
+                </button>
 
-          // Resolver Destinatário
-          const cliNfe = resolverClienteRecibo(vendaCtx, clientes);
-          const destNome = cliNfe?.nome || vendaCtx.cliente_nome || 'CONSUMIDOR FINAL';
-          const destDocLimpo = String(cliNfe?.cpfCnpj || vendaCtx.cliente_cpf_cnpj || vendaCtx.cliente_documento || '').replace(/\D/g, '');
-          const formatarCpfCnpjCompleto = (d) => {
-            if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
-            if (d.length === 14) return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
-            return cliNfe?.cpfCnpj || 'Não informado';
-          };
-          const destDocumento = destDocLimpo ? formatarCpfCnpjCompleto(destDocLimpo) : (cliNfe?.cpfCnpj || 'Não informado');
-          const destTelefone = cliNfe?.telefone || vendaCtx.cliente_telefone || 'Não informado';
-          const destEnderecoObj = cliNfe?.clienteObj || cliNfe?.clientesRel || {};
-          const destEnderecoLinha = [
-            destEnderecoObj.logradouro,
-            destEnderecoObj.numero ? `Nº ${destEnderecoObj.numero}` : null,
-            destEnderecoObj.bairro,
-            destEnderecoObj.cidade ? `${destEnderecoObj.cidade}/${destEnderecoObj.uf || 'PA'}` : null
-          ].filter(Boolean).join(', ') || 'Marabá/PA';
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = String(modalNfePdf.pdfUrl || '').trim();
+                    if (!url) return;
+                    const isSafeScheme =
+                      url.startsWith('https://') ||
+                      url.startsWith('http://') ||
+                      url.startsWith('blob:') ||
+                      url.startsWith('data:application/pdf;base64,');
+                    if (!isSafeScheme) return;
+                    if (url.startsWith('data:application/pdf;base64,')) {
+                      try {
+                        const byteCharacters = atob(url.split(',')[1]);
+                        const byteNumbers = new Array(byteCharacters.length);
+                        for (let i = 0; i < byteCharacters.length; i++) {
+                          byteNumbers[i] = byteCharacters.charCodeAt(i);
+                        }
+                        const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
+                        const blobUrl = URL.createObjectURL(blob);
+                        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+                      } catch (e) {
+                        window.open(url, '_blank', 'noopener,noreferrer');
+                      }
+                    } else {
+                      window.open(url, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                  className="w-full py-3.5 px-4 bg-[#6A0DAD] hover:bg-[#500885] text-white font-bold text-xs rounded-xl transition-all shadow-lg shadow-[#6A0DAD]/20 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileText size={16} /> Visualizar em Nova Aba
+                </button>
+              </div>
 
-          // Resolver Itens / Mercadoria + IMEI + Valor Total
-          const itensLista = (Array.isArray(vendaCtx.itens) && vendaCtx.itens.length > 0)
-            ? vendaCtx.itens
-            : (Array.isArray(vendaCtx.itens_venda) && vendaCtx.itens_venda.length > 0)
-              ? vendaCtx.itens_venda
-              : (vendaCtx.produto_novo ? [vendaCtx.produto_novo] : []);
-
-          const itensNormalizados = itensLista.length > 0
-            ? itensLista.map((it, i) => {
-                const qtd = Number(it.quantidade ?? it.qtd ?? 1) || 1;
-                const vUnit = Number(
-                  it.preco_unitario ?? it.valor_unitario ?? it.preco_venda ?? it.preco ?? it.valor ??
-                  (it.subtotal && qtd ? it.subtotal / qtd : 0) ??
-                  (it.valor_total && qtd ? it.valor_total / qtd : 0) ?? 0
-                );
-                const vTot = Number(it.subtotal ?? it.total ?? it.valor_total ?? (vUnit * qtd) ?? 0);
-                return {
-                  codigo: String(it.codigo || it.sku || it.produto_id || (i + 1)).slice(0, 8).toUpperCase(),
-                  nome: it.nome || it.produto_nome || it.descricao || it.produto?.nome || vendaCtx.produto_nome || 'MERCADORIA',
-                  imei: it.imei || it.serial || it.numero_serie || it.produto?.imei || (i === 0 ? (vendaCtx.imei || vendaCtx.imei_novo) : null) || null,
-                  ncm: it.ncm || it.produto?.ncm || '85171300',
-                  cfop: it.cfop || '5102',
-                  qtd,
-                  vUnit: vUnit > 0 ? vUnit : (vTot / qtd),
-                  vTot: vTot > 0 ? vTot : (vUnit * qtd)
-                };
-              })
-            : [{
-                codigo: '001',
-                nome: vendaCtx.produto_nome || vendaCtx.produtos_descricao || vendaCtx.itens_resumo || 'PRODUTO / MERCADORIA',
-                imei: vendaCtx.imei || vendaCtx.imei_novo || null,
-                ncm: '85171300',
-                cfop: '5102',
-                qtd: Number(vendaCtx.quantidade || 1) || 1,
-                vUnit: parseMonetaryValue(vendaCtx.valor_total ?? vendaCtx.total ?? 0),
-                vTot: parseMonetaryValue(vendaCtx.valor_total ?? vendaCtx.total ?? 0)
-              }];
-
-          const somaItensCalc = itensNormalizados.reduce((acc, it) => acc + (Number(it.vTot) || 0), 0);
-          const valorTotalNota = parseMonetaryValue(vendaCtx.valor_total ?? vendaCtx.total ?? vendaCtx.total_pago ?? 0) || somaItensCalc;
-          const valorTotalFormatado = Number(valorTotalNota || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-          const itemPrincipal = itensNormalizados[0];
-          const resumoMercadoria = itensNormalizados.length > 1
-            ? `${itemPrincipal.nome} (+${itensNormalizados.length - 1} ${itensNormalizados.length - 1 === 1 ? 'item' : 'itens'})`
-            : itemPrincipal.nome;
-          const imeisVinculados = itensNormalizados.map(it => it.imei).filter(Boolean);
-          const dataEmissaoFmt = vendaCtx.data || vendaCtx.created_at
-            ? new Date(vendaCtx.data || vendaCtx.created_at).toLocaleDateString('pt-BR')
-            : new Date().toLocaleDateString('pt-BR');
-
-          const obterPdfBlobOuUrl = () => {
-            const url = String(modalNfePdf.pdfUrl || vendaCtx.nfe_pdf_url || '').trim();
-            if (!url) return null;
-            const isSafeScheme =
-              url.startsWith('https://') ||
-              url.startsWith('http://') ||
-              url.startsWith('blob:') ||
-              url.startsWith('data:application/pdf;base64,');
-            if (!isSafeScheme) return null;
-            if (url.startsWith('data:application/pdf;base64,')) {
-              try {
-                const byteCharacters = atob(url.split(',')[1]);
-                const byteNumbers = new Array(byteCharacters.length);
-                for (let i = 0; i < byteCharacters.length; i++) {
-                  byteNumbers[i] = byteCharacters.charCodeAt(i);
-                }
-                const blob = new Blob([new Uint8Array(byteNumbers)], { type: 'application/pdf' });
-                return URL.createObjectURL(blob);
-              } catch (_) {
-                return url;
-              }
-            }
-            return url;
-          };
-
-          const escapeHtmlSafe = (val) =>
-            String(val ?? '')
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/>/g, '&gt;')
-              .replace(/"/g, '&quot;')
-              .replace(/'/g, '&#39;');
-
-          const handleImprimirDanfeA4 = () => {
-            const resolvedUrl = obterPdfBlobOuUrl();
-            if (resolvedUrl) {
-              const win = window.open(resolvedUrl, '_blank');
-              if (win) {
-                win.addEventListener?.('load', () => {
-                  try {
-                    win.focus();
-                    win.print();
-                  } catch (_) {}
-                });
-              } else {
-                showToast('Permita pop-ups no navegador para abrir e imprimir a DANFE.', 'warning');
-              }
-              return;
-            }
-            showToast('PDF oficial não encontrado; use o Cupom 80mm ou reemita a visualização.', 'warning');
-          };
-
-          const handleImprimirCupom80mm = () => {
-            const linhasItensHtml = itensNormalizados.map((it, idx) => `
-              <tr>
-                <td style="padding:3px 0;border-bottom:1px dashed #999;">
-                  <strong>${idx + 1}. ${escapeHtmlSafe(it.nome)}</strong>
-                  ${it.imei ? `<br/><span style="font-size:10px;">IMEI: ${escapeHtmlSafe(it.imei)}</span>` : ''}
-                  <br/><span style="font-size:10px;">${it.qtd} un x R$ ${Number(it.vUnit || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                </td>
-                <td style="padding:3px 0;border-bottom:1px dashed #999;text-align:right;vertical-align:top;font-weight:bold;">
-                  R$ ${Number(it.vTot || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                </td>
-              </tr>
-            `).join('');
-
-            const htmlCupom = `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8" />
-  <title>DANFE Simplificado 80mm - NF-e ${escapeHtmlSafe(numeroNfe)}</title>
-  <style>
-    @page { size: 80mm auto; margin: 3mm; }
-    body { font-family: 'Courier New', monospace; width: 74mm; margin: 0 auto; color: #000; font-size: 11px; line-height: 1.3; }
-    .center { text-align: center; }
-    .sep { border-top: 1px dashed #000; margin: 6px 0; }
-    .homolog { border: 1px solid #000; padding: 4px; text-align: center; font-weight: bold; margin: 6px 0; font-size: 10px; }
-    table { width: 100%; border-collapse: collapse; }
-    .chave { font-size: 9.5px; word-break: break-all; letter-spacing: 0.4px; font-weight: bold; }
-  </style>
-</head>
-<body>
-  <div class="center">
-    <strong style="font-size:13px;">${escapeHtmlSafe(emitenteNome)}</strong><br/>
-    CNPJ: ${escapeHtmlSafe(emitenteCnpj)}<br/>
-    ${escapeHtmlSafe(emitenteEndereco)}
-  </div>
-  <div class="sep"></div>
-  <div class="center">
-    <strong>DANFE SIMPLIFICADO - NF-e</strong><br/>
-    Nº ${escapeHtmlSafe(numeroNfe)} · Série ${escapeHtmlSafe(serieNfe)} · Emissão: ${escapeHtmlSafe(dataEmissaoFmt)}<br/>
-    Protocolo: ${escapeHtmlSafe(protocoloNfe)}
-  </div>
-  ${!isProducao ? '<div class="homolog">EMITIDA EM AMBIENTE DE HOMOLOGAÇÃO - SEM VALOR FISCAL</div>' : ''}
-  <div class="sep"></div>
-  <div>
-    <strong>DESTINATÁRIO:</strong> ${escapeHtmlSafe(destNome)}<br/>
-    <strong>CPF/CNPJ:</strong> ${escapeHtmlSafe(destDocumento)}<br/>
-    ${destTelefone !== 'Não informado' ? `<strong>TEL:</strong> ${escapeHtmlSafe(destTelefone)}<br/>` : ''}
-  </div>
-  <div class="sep"></div>
-  <table>${linhasItensHtml}</table>
-  <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:bold;margin:6px 0;">
-    <span>VALOR TOTAL</span>
-    <span>R$ ${escapeHtmlSafe(valorTotalFormatado)}</span>
-  </div>
-  <div class="sep"></div>
-  <div class="center">
-    <span style="font-size:9px;">CHAVE DE ACESSO SEFAZ</span><br/>
-    <div class="chave">${escapeHtmlSafe(chaveFormatada)}</div>
-  </div>
-  <script>window.onload = function() { window.focus(); window.print(); };</script>
-</body>
-</html>`;
-
-            const win = window.open('', '_blank', 'width=380,height=640');
-            if (!win) {
-              showToast('Permita pop-ups no navegador para imprimir o Cupom 80mm.', 'warning');
-              return;
-            }
-            win.document.open();
-            win.document.write(htmlCupom);
-            win.document.close();
-          };
-
-          const handleBaixarPdf = () => {
-            const resolvedUrl = obterPdfBlobOuUrl();
-            if (!resolvedUrl) {
-              showToast('PDF da DANFE não disponível para download.', 'warning');
-              return;
-            }
-            const link = document.createElement('a');
-            link.href = resolvedUrl;
-            link.download = `DANFE_${chaveDigitos || numeroNfe || 'NFE'}.pdf`;
-            link.rel = 'noopener noreferrer';
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-          };
-
-          const handleBaixarXml = async () => {
-            if (baixandoXmlNfe) return;
-            setBaixandoXmlNfe(true);
-            try {
-              let xmlStr = modalNfePdf.xmlConteudo || vendaCtx.nfe_xml_conteudo || null;
-              const xmlDirectUrl = String(modalNfePdf.xmlUrl || vendaCtx.nfe_xml_url || '').trim();
-
-              if (!xmlStr && !xmlDirectUrl && chaveBruta) {
-                const { data: nfRow } = await supabase
-                  .from('notas_fiscais')
-                  .select('xml_conteudo')
-                  .eq('chave_acesso', chaveBruta)
-                  .order('created_at', { ascending: false })
-                  .limit(1)
-                  .maybeSingle();
-                if (nfRow?.xml_conteudo) {
-                  xmlStr = nfRow.xml_conteudo;
-                }
-              }
-
-              if (xmlStr) {
-                const blob = new Blob([xmlStr], { type: 'application/xml;charset=utf-8' });
-                const blobUrl = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = blobUrl;
-                link.download = `NFe_${chaveDigitos || numeroNfe || 'autorizada'}.xml`;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-                return;
-              }
-
-              if (xmlDirectUrl && (xmlDirectUrl.startsWith('https://') || xmlDirectUrl.startsWith('http://') || xmlDirectUrl.startsWith('blob:'))) {
-                const link = document.createElement('a');
-                link.href = xmlDirectUrl;
-                link.download = `NFe_${chaveDigitos || numeroNfe || 'autorizada'}.xml`;
-                link.target = '_blank';
-                link.rel = 'noopener noreferrer';
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                return;
-              }
-
-              showToast('XML desta NF-e não encontrado no banco de dados.', 'warning');
-            } catch (errXml) {
-              console.warn('Erro ao baixar XML da NF-e:', errXml);
-              showToast('Não foi possível baixar o XML desta nota.', 'error');
-            } finally {
-              setBaixandoXmlNfe(false);
-            }
-          };
-
-          const handleEnviarWhatsApp = () => {
-            const foneDigitos = String(destTelefone || '').replace(/\D/g, '');
-            const foneFormatadoWa = foneDigitos.length >= 10
-              ? (foneDigitos.startsWith('55') && foneDigitos.length >= 12 ? foneDigitos : `55${foneDigitos}`)
-              : '';
-
-            const linhasMensagem = [
-              `Olá, *${destNome}*! Seguem os dados da sua Nota Fiscal Eletrônica emitida por *${emitenteNome}*:`,
-              '',
-              `📄 *NF-e Nº:* ${numeroNfe} (Série ${serieNfe})`,
-              `🛍️ *Mercadoria:* ${resumoMercadoria}`,
-              ...(imeisVinculados.length > 0 ? [`📱 *IMEI:* ${imeisVinculados.join(', ')}`] : []),
-              `💰 *Valor Total:* R$ ${valorTotalFormatado}`,
-              `✅ *Protocolo SEFAZ:* ${protocoloNfe}`,
-              `🔑 *Chave de Acesso:* ${chaveDigitos || chaveBruta}`,
-              ...(!isProducao ? ['', '⚠️ _Nota emitida em ambiente de homologação (sem valor fiscal)._'] : [])
-            ].join('\n');
-
-            const waUrl = foneFormatadoWa
-              ? `https://wa.me/${foneFormatadoWa}?text=${encodeURIComponent(linhasMensagem)}`
-              : `https://wa.me/?text=${encodeURIComponent(linhasMensagem)}`;
-
-            window.open(waUrl, '_blank', 'noopener,noreferrer');
-          };
-
-          const handleCopiarChave = async () => {
-            const textoCopiar = chaveDigitos || chaveBruta;
-            if (!textoCopiar) return;
-            try {
-              await navigator.clipboard.writeText(textoCopiar);
-              setChaveNfeCopiada(true);
-              showToast('Chave de acesso copiada!', 'success');
-              setTimeout(() => setChaveNfeCopiada(false), 2500);
-            } catch (_) {
-              showToast('Não foi possível copiar automaticamente.', 'warning');
-            }
-          };
-
-          // Barras ilustrativas determinísticas a partir dos dígitos da chave para a Mini-DANFE
-          const seedBarras = (chaveDigitos || '15261112345678000199550020000009221445565787').padEnd(44, '5');
-          const barrasVisuais = Array.from({ length: 58 }, (_, idx) => {
-            const dig = parseInt(seedBarras[idx % seedBarras.length], 10) || 3;
-            const largura = idx % 7 === 0 ? 2.5 : (dig % 3 === 0 ? 2 : (dig % 2 === 0 ? 1.4 : 0.9));
-            return largura;
-          });
-
-          return (
-            <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-5 animate-fadeIn font-sans">
-              <div className="bg-[#111114] text-zinc-100 border border-white/10 rounded-2xl max-w-5xl w-full max-h-[93vh] shadow-2xl relative animate-scaleIn overflow-hidden flex flex-col">
-
-                {/* Botão Fechar Superior */}
+              {/* Botão de Concluir */}
+              <div className="pt-2 border-t border-border flex justify-end">
                 <button
                   type="button"
                   onClick={() => setModalNfePdf(null)}
-                  className="absolute right-3.5 top-3.5 z-20 p-1.5 rounded-lg bg-zinc-900/90 border border-white/10 hover:border-red-500/50 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer"
-                  title="Fechar"
+                  className="w-full sm:w-auto px-6 py-2.5 bg-surface hover:bg-surface-elevated border border-border text-foreground font-bold text-xs rounded-xl transition-all cursor-pointer text-center"
                 >
-                  <X size={16} />
+                  Concluir / Fechar
                 </button>
-
-                {/* GRID SPLIT-VIEW 2 COLUNAS */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto lg:overflow-hidden">
-
-                  {/* ==========================================================
-                      COLUNA ESQUERDA: CONTROLES, RESUMO E AÇÕES
-                     ========================================================== */}
-                  <div className="lg:col-span-6 p-5 sm:p-6 space-y-4 flex flex-col justify-between lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-white/10 bg-[#111114]">
-                    <div className="space-y-4">
-                      {/* 1. Cabeçalho + Badge de Ambiente + Linha Número / Série / Protocolo */}
-                      <div className="space-y-2.5 pr-7">
-                        <div className="flex items-start gap-3">
-                          <div className="w-11 h-11 rounded-xl bg-[#10b981]/15 border border-[#10b981]/35 text-[#10b981] flex items-center justify-center shrink-0 shadow-lg shadow-[#10b981]/10">
-                            <CheckCircle2 size={24} />
-                          </div>
-                          <div className="space-y-1 min-w-0 flex-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="text-base sm:text-lg font-extrabold text-white tracking-tight leading-snug">
-                                NF-e Autorizada pela SEFAZ
-                              </h3>
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border ${
-                                  isProducao
-                                    ? 'bg-[#10b981]/15 text-[#10b981] border-[#10b981]/40'
-                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                                }`}
-                              >
-                                <span className={`w-1.5 h-1.5 rounded-full ${isProducao ? 'bg-[#10b981]' : 'bg-amber-400'}`} />
-                                {isProducao ? 'PRODUÇÃO' : 'HOMOLOGAÇÃO'}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-400 font-mono">
-                              <span>Nº <strong className="text-zinc-100">{numeroNfe}</strong></span>
-                              <span className="text-zinc-600">•</span>
-                              <span>Série <strong className="text-zinc-100">{serieNfe}</strong></span>
-                              <span className="text-zinc-600">•</span>
-                              <span className="truncate">Protocolo <strong className="text-[#10b981]">{protocoloNfe}</strong></span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 2. Cards Compactos: Destinatário e Mercadoria + IMEI + Valor Total */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {/* Card Destinatário */}
-                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3 space-y-1">
-                          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                            <User size={12} className="text-[#7c3aed]" />
-                            <span>Destinatário</span>
-                          </div>
-                          <p className="text-xs font-bold text-white truncate" title={destNome}>
-                            {destNome}
-                          </p>
-                          <p className="text-[11px] font-mono text-zinc-400 truncate">
-                            CPF/CNPJ: <span className="text-zinc-200">{destDocumento}</span>
-                          </p>
-                          <p className="text-[11px] font-mono text-zinc-400 truncate">
-                            Tel: <span className="text-zinc-200">{destTelefone}</span>
-                          </p>
-                        </div>
-
-                        {/* Card Mercadoria + IMEI + Valor Total */}
-                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3 space-y-1 flex flex-col justify-between">
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                              <span className="flex items-center gap-1.5">
-                                <Smartphone size={12} className="text-[#10b981]" />
-                                Mercadoria
-                              </span>
-                              <span className="text-zinc-500">{itensNormalizados.reduce((a, b) => a + b.qtd, 0)} un.</span>
-                            </div>
-                            <p className="text-xs font-bold text-white line-clamp-1" title={resumoMercadoria}>
-                              {resumoMercadoria}
-                            </p>
-                            {imeisVinculados.length > 0 ? (
-                              <p className="text-[10.5px] font-mono text-purple-300 bg-[#7c3aed]/15 border border-[#7c3aed]/30 rounded px-1.5 py-0.5 truncate" title={imeisVinculados.join(', ')}>
-                                IMEI: {imeisVinculados[0]}{imeisVinculados.length > 1 ? ` (+${imeisVinculados.length - 1})` : ''}
-                              </p>
-                            ) : (
-                              <p className="text-[10.5px] text-zinc-500 italic">Sem serial/IMEI vinculado</p>
-                            )}
-                          </div>
-                          <div className="pt-1 border-t border-white/5 flex items-baseline justify-between">
-                            <span className="text-[10px] uppercase font-bold text-zinc-400">Valor Total</span>
-                            <span className="text-sm font-black font-mono text-[#10b981]">
-                              R$ {valorTotalFormatado}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* 3. Caixa da Chave de Acesso em blocos de 4 dígitos + Botão Copiar */}
-                      <div className="bg-[#17171c] border border-white/10 rounded-xl p-3 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-                            <Key size={12} className="text-[#7c3aed]" />
-                            Chave de Acesso (44 dígitos)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleCopiarChave}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
-                              chaveNfeCopiada
-                                ? 'bg-[#10b981]/20 border-[#10b981]/50 text-[#10b981]'
-                                : 'bg-zinc-900 hover:bg-zinc-800 border-white/10 text-zinc-200'
-                            }`}
-                          >
-                            {chaveNfeCopiada ? (
-                              <>
-                                <Check size={12} /> Copiado!
-                              </>
-                            ) : (
-                              <>
-                                <Copy size={12} /> Copiar
-                              </>
-                            )}
-                          </button>
-                        </div>
-                        <div className="bg-[#0b0b0e] border border-white/10 rounded-lg px-3 py-2 font-mono text-[11.5px] sm:text-xs font-bold text-purple-200 tracking-wider leading-relaxed select-all break-words">
-                          {chaveFormatada}
-                        </div>
-                      </div>
-
-                      {/* 4. Botões de Ação Fiscal */}
-                      <div className="space-y-2.5 pt-1">
-                        {/* Ação Primária: Imprimir DANFE A4 (Roxo Sólido #7c3aed) + Cupom 80mm */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <button
-                            type="button"
-                            onClick={handleImprimirDanfeA4}
-                            className="w-full py-2.5 px-4 bg-[#7c3aed] hover:bg-[#6d28d9] text-white font-bold text-xs rounded-xl transition-all shadow-lg shadow-[#7c3aed]/25 flex items-center justify-center gap-2 cursor-pointer"
-                          >
-                            <Printer size={15} /> Imprimir DANFE A4
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleImprimirCupom80mm}
-                            className="w-full py-2.5 px-4 bg-[#17171c] hover:bg-zinc-800 border border-white/15 text-zinc-100 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
-                          >
-                            <FileText size={15} className="text-[#7c3aed]" /> Cupom 80mm
-                          </button>
-                        </div>
-
-                        {/* Ações Secundárias: Baixar PDF, Baixar XML e Enviar WhatsApp */}
-                        <div className="grid grid-cols-3 gap-2">
-                          <button
-                            type="button"
-                            onClick={handleBaixarPdf}
-                            className="py-2.5 px-2.5 bg-[#17171c] hover:bg-zinc-800 border border-white/10 text-zinc-200 font-bold text-[11px] rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Download size={14} className="text-[#7c3aed]" /> Baixar PDF
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleBaixarXml}
-                            disabled={baixandoXmlNfe}
-                            className="py-2.5 px-2.5 bg-[#17171c] hover:bg-zinc-800 disabled:opacity-50 border border-white/10 text-zinc-200 font-bold text-[11px] rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            {baixandoXmlNfe ? (
-                              <Loader2 size={14} className="animate-spin text-purple-400" />
-                            ) : (
-                              <FileCode size={14} className="text-purple-400" />
-                            )}
-                            <span>Baixar XML</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleEnviarWhatsApp}
-                            className="py-2.5 px-2.5 bg-[#10b981]/15 hover:bg-[#10b981]/25 border border-[#10b981]/40 text-[#10b981] font-bold text-[11px] rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <MessageCircle size={14} /> Enviar WhatsApp
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Rodapé da Coluna Esquerda */}
-                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
-                      <span className="text-[10.5px] text-zinc-500">
-                        Modelo 55 · SEFAZ-{emitenteEndereco?.slice(-2)?.toUpperCase() === 'PA' ? 'PA' : 'SVRS'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setModalNfePdf(null)}
-                        className="px-4 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        Concluir
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* ==========================================================
-                      COLUNA DIREITA: MINI-DANFE VISUAL (CONFERÊNCIA PRÉ-IMPRESSÃO)
-                     ========================================================== */}
-                  <div className="lg:col-span-6 bg-[#0b0b0e] p-4 sm:p-5 flex flex-col items-center justify-center lg:overflow-y-auto relative">
-                    <div className="w-full max-w-[440px] space-y-2">
-                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-zinc-400 px-1">
-                        <span className="flex items-center gap-1.5">
-                          <Eye size={12} className="text-[#7c3aed]" />
-                          Mini-DANFE Visual (Conferência)
-                        </span>
-                        <span className="font-mono text-zinc-500">Folha 1/1 · A4</span>
-                      </div>
-
-                      {/* FOLHA BRANCA TÉCNICA DA MINI-DANFE */}
-                      <div className="bg-white text-zinc-900 rounded-lg shadow-2xl border border-zinc-300 p-3.5 text-[9.5px] leading-tight font-sans relative overflow-hidden">
-
-                        {/* Marca d'Água Diagonal quando Homologação */}
-                        {!isProducao && (
-                          <div className="pointer-events-none select-none absolute inset-0 z-10 flex items-center justify-center">
-                            <div className="-rotate-[28deg] border-[3px] border-red-600/25 px-4 py-1.5 rounded text-red-600/25 font-black text-xl sm:text-2xl tracking-[0.18em] uppercase whitespace-nowrap">
-                              SEM VALOR FISCAL
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Canhoto de Recebimento */}
-                        <div className="grid grid-cols-12 border border-zinc-800 mb-1.5">
-                          <div className="col-span-9 p-1.5 border-r border-zinc-800">
-                            <div className="text-[7px] font-bold uppercase text-zinc-600">
-                              RECEBEMOS DE {emitenteNome.toUpperCase()} OS PRODUTOS CONSTANTES DA NOTA FISCAL INDICADA AO LADO
-                            </div>
-                            <div className="grid grid-cols-2 gap-1 mt-1.5 pt-1 border-t border-zinc-400 text-[7px] text-zinc-600">
-                              <span>DATA DE RECEBIMENTO</span>
-                              <span>IDENTIFICAÇÃO E ASSINATURA DO RECEBEDOR</span>
-                            </div>
-                          </div>
-                          <div className="col-span-3 p-1.5 flex flex-col items-center justify-center text-center bg-zinc-50">
-                            <span className="font-black text-[9px]">NF-e</span>
-                            <span className="font-mono font-bold text-[8.5px]">Nº {numeroNfe}</span>
-                            <span className="font-mono text-[7.5px]">SÉRIE {serieNfe}</span>
-                          </div>
-                        </div>
-
-                        <div className="border-t border-dashed border-zinc-500 my-1.5" />
-
-                        {/* Bloco Principal: Emitente | DANFE | Código de Barras & Chave */}
-                        <div className="grid grid-cols-12 border border-zinc-800">
-                          {/* Emitente (Monkey Shop) */}
-                          <div className="col-span-5 p-2 border-r border-zinc-800 flex flex-col justify-between">
-                            <div>
-                              <div className="text-[7px] uppercase font-bold text-zinc-500">Identificação do Emitente</div>
-                              <div className="font-black text-[11px] text-zinc-950 uppercase leading-snug mt-0.5">
-                                {emitenteNome}
-                              </div>
-                              <div className="text-[8px] text-zinc-700 mt-0.5 leading-snug line-clamp-2">
-                                {emitenteEndereco}
-                              </div>
-                            </div>
-                            <div className="mt-1.5 pt-1 border-t border-zinc-300 font-mono text-[8px] text-zinc-800">
-                              <div><strong>CNPJ:</strong> {emitenteCnpj}</div>
-                              {emitenteTelefone && <div><strong>FONE:</strong> {emitenteTelefone}</div>}
-                            </div>
-                          </div>
-
-                          {/* Centro DANFE */}
-                          <div className="col-span-2 p-1.5 border-r border-zinc-800 flex flex-col items-center justify-between text-center bg-zinc-50/70">
-                            <div>
-                              <div className="font-black text-[11px] tracking-tight text-zinc-950">DANFE</div>
-                              <div className="text-[6.5px] leading-tight text-zinc-600">
-                                Documento Auxiliar da Nota Fiscal Eletrônica
-                              </div>
-                            </div>
-                            <div className="w-full flex items-center justify-between px-1 py-0.5 border border-zinc-700 text-[7px] font-bold my-1">
-                              <span className="text-left leading-tight">0-ENTRADA<br />1-SAÍDA</span>
-                              <span className="border border-zinc-800 px-1 py-0.5 font-mono text-[8.5px] bg-white">1</span>
-                            </div>
-                            <div className="font-mono text-[8px] font-bold text-zinc-900 leading-tight">
-                              <div>Nº {numeroNfe}</div>
-                              <div>SÉRIE {serieNfe}</div>
-                            </div>
-                          </div>
-
-                          {/* Código de Barras Ilustrativo + Chave */}
-                          <div className="col-span-5 p-1.5 flex flex-col justify-between">
-                            {/* Código de Barras 1D SVG */}
-                            <div className="border border-zinc-300 bg-white px-1.5 py-1 flex items-center justify-center">
-                              <svg viewBox="0 0 180 28" className="w-full h-6" preserveAspectRatio="none" aria-label="Código de barras ilustrativo da NF-e">
-                                {(() => {
-                                  let cursorX = 2;
-                                  return barrasVisuais.map((w, idx) => {
-                                    const x = cursorX;
-                                    cursorX += w + (idx % 3 === 0 ? 1.6 : 1.1);
-                                    if (x > 176) return null;
-                                    return <rect key={idx} x={x} y="1" width={w} height="26" fill="#111827" />;
-                                  });
-                                })()}
-                              </svg>
-                            </div>
-
-                            <div className="mt-1">
-                              <div className="text-[6.5px] font-bold uppercase text-zinc-500">Chave de Acesso</div>
-                              <div className="font-mono font-bold text-[7.3px] text-zinc-900 tracking-tight leading-snug break-words">
-                                {chaveFormatada}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Natureza da Operação + Protocolo */}
-                        <div className="grid grid-cols-12 border-x border-b border-zinc-800">
-                          <div className="col-span-7 p-1.5 border-r border-zinc-800">
-                            <div className="text-[6.5px] font-bold uppercase text-zinc-500">Natureza da Operação</div>
-                            <div className="font-bold text-[8.5px] text-zinc-900 truncate">VENDA DE MERCADORIA</div>
-                          </div>
-                          <div className="col-span-5 p-1.5 bg-emerald-50/50">
-                            <div className="text-[6.5px] font-bold uppercase text-zinc-500">Protocolo de Autorização</div>
-                            <div className="font-mono font-bold text-[8px] text-zinc-900 truncate">
-                              {protocoloNfe} · {dataEmissaoFmt}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Destinatário / Remetente */}
-                        <div className="mt-1.5">
-                          <div className="text-[7px] font-black uppercase tracking-wider text-zinc-700 mb-0.5">
-                            Destinatário / Remetente
-                          </div>
-                          <div className="border border-zinc-800">
-                            <div className="grid grid-cols-12 border-b border-zinc-800">
-                              <div className="col-span-8 p-1.5 border-r border-zinc-800">
-                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">Nome / Razão Social</div>
-                                <div className="font-bold text-[9px] text-zinc-950 truncate">{destNome}</div>
-                              </div>
-                              <div className="col-span-4 p-1.5">
-                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">CPF / CNPJ</div>
-                                <div className="font-mono font-bold text-[8.5px] text-zinc-900 truncate">{destDocumento}</div>
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-12">
-                              <div className="col-span-8 p-1.5 border-r border-zinc-800">
-                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">Endereço / Município</div>
-                                <div className="text-[8px] text-zinc-800 truncate">{destEnderecoLinha}</div>
-                              </div>
-                              <div className="col-span-4 p-1.5">
-                                <div className="text-[6.5px] font-bold uppercase text-zinc-500">Fone / Emissão</div>
-                                <div className="font-mono text-[8px] text-zinc-800 truncate">{destTelefone}</div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Cálculo do Imposto / Totais */}
-                        <div className="mt-1.5">
-                          <div className="text-[7px] font-black uppercase tracking-wider text-zinc-700 mb-0.5">
-                            Resumo de Valores Fiscais
-                          </div>
-                          <div className="grid grid-cols-12 border border-zinc-800 bg-zinc-50">
-                            <div className="col-span-4 p-1.5 border-r border-zinc-800">
-                              <div className="text-[6.5px] font-bold uppercase text-zinc-500">Base Cálc. ICMS</div>
-                              <div className="font-mono text-[8.5px] text-zinc-800">R$ 0,00</div>
-                            </div>
-                            <div className="col-span-4 p-1.5 border-r border-zinc-800">
-                              <div className="text-[6.5px] font-bold uppercase text-zinc-500">Valor Produtos</div>
-                              <div className="font-mono font-bold text-[8.5px] text-zinc-900">R$ {valorTotalFormatado}</div>
-                            </div>
-                            <div className="col-span-4 p-1.5 bg-emerald-50">
-                              <div className="text-[6.5px] font-bold uppercase text-emerald-900">Valor Total da Nota</div>
-                              <div className="font-mono font-black text-[9.5px] text-zinc-950">R$ {valorTotalFormatado}</div>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Dados dos Produtos / Serviços */}
-                        <div className="mt-1.5">
-                          <div className="text-[7px] font-black uppercase tracking-wider text-zinc-700 mb-0.5">
-                            Dados dos Produtos / Serviços
-                          </div>
-                          <div className="border border-zinc-800 overflow-hidden">
-                            <table className="w-full border-collapse text-left">
-                              <thead>
-                                <tr className="bg-zinc-100 border-b border-zinc-800 text-[7px] font-black uppercase text-zinc-700">
-                                  <th className="py-1 px-1.5 border-r border-zinc-400 w-10">CÓD</th>
-                                  <th className="py-1 px-1.5 border-r border-zinc-400">DESCRIÇÃO DO PRODUTO / IMEI</th>
-                                  <th className="py-1 px-1 border-r border-zinc-400 text-center w-8">QTD</th>
-                                  <th className="py-1 px-1.5 text-right w-20">V. TOTAL</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-zinc-300 text-[8px]">
-                                {itensNormalizados.slice(0, 4).map((it, idx) => (
-                                  <tr key={idx}>
-                                    <td className="py-1.5 px-1.5 border-r border-zinc-300 font-mono text-[7.5px] text-zinc-700 align-top">
-                                      {it.codigo}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 border-r border-zinc-300 align-top">
-                                      <div className="font-bold text-zinc-950 leading-tight">{it.nome}</div>
-                                      {it.imei && (
-                                        <div className="font-mono text-[7.5px] font-bold text-zinc-700 mt-0.5">
-                                          IMEI/SERIAL: {it.imei}
-                                        </div>
-                                      )}
-                                      <div className="font-mono text-[6.8px] text-zinc-500">
-                                        NCM {it.ncm} · CFOP {it.cfop}
-                                      </div>
-                                    </td>
-                                    <td className="py-1.5 px-1 border-r border-zinc-300 text-center font-mono align-top">
-                                      {it.qtd}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 text-right font-mono font-bold text-zinc-950 align-top whitespace-nowrap">
-                                      R$ {Number(it.vTot || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                    </td>
-                                  </tr>
-                                ))}
-                                {itensNormalizados.length > 4 && (
-                                  <tr>
-                                    <td colSpan={4} className="py-1 px-1.5 text-center text-[7.5px] italic text-zinc-500">
-                                      + {itensNormalizados.length - 4} item(ns) adicional(is) na DANFE completa
-                                    </td>
-                                  </tr>
-                                )}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-
-                        {/* Dados Adicionais */}
-                        <div className="mt-1.5 border border-zinc-800 p-1.5 bg-zinc-50/60">
-                          <div className="text-[6.5px] font-bold uppercase text-zinc-500">Dados Adicionais / Informações Complementares</div>
-                          <div className="text-[7.5px] text-zinc-700 leading-snug">
-                            Documento emitido por ME ou EPP optante pelo Simples Nacional.
-                            {imeisVinculados.length > 0 ? ` Aparelho(s) IMEI: ${imeisVinculados.join(', ')}.` : ''}
-                          </div>
-                        </div>
-
-                      </div>
-                    </div>
-                  </div>
-
-                </div>
               </div>
+
             </div>
-          );
-        })()}
+          </div>
+        )}
 
         {/* MODAL ESTOQUE GLOBAL */}
         {estoqueGlobalModalOpen && estoqueGlobalProduto && (
