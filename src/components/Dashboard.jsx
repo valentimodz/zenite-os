@@ -1727,6 +1727,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   const [novoCliReciboTel, setNovoCliReciboTel] = useState('');
   const [salvandoVinculoCliRecibo, setSalvandoVinculoCliRecibo] = useState(false);
   const [modalSucessoVenda, setModalSucessoVenda] = useState(null); // { venda, dadosRecibo }
+  const [abaReciboSucesso, setAbaReciboSucesso] = useState('DETALHADO'); // 'AVISTA' | 'DETALHADO'
+  const [imeiSucessoCopiado, setImeiSucessoCopiado] = useState(false);
+  const [sucessoAnimKey, setSucessoAnimKey] = useState(0);
   const [modalEscolhaRecibo, setModalEscolhaRecibo] = useState(null); // venda a reimprimir
   const [isImageLoaded, setIsImageLoaded] = useState(false);
   const [hasPrinted, setHasPrinted] = useState(false);
@@ -6938,6 +6941,13 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         ...(prev || {}),
         ...reciboAtualizado
       }));
+      setModalSucessoVenda(prev => prev ? {
+        ...prev,
+        dadosRecibo: {
+          ...(prev.dadosRecibo || {}),
+          ...reciboAtualizado
+        }
+      } : prev);
       setNfeAjusteNumeracaoAberto(false);
       setChaveNfeCopiada(false);
 
@@ -17136,6 +17146,9 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         )));
       }
 
+      setImeiSucessoCopiado(false);
+      setSucessoAnimKey(prev => prev + 1);
+      setAbaReciboSucesso((parcelasEfetivo > 1 || (pdvListaPagamentos && pdvListaPagamentos.length > 1)) ? 'DETALHADO' : 'AVISTA');
       setModalSucessoVenda({ venda: createdVendaIds, dadosRecibo });
       showToast('Venda registrada com sucesso!', 'success');
 
@@ -33667,100 +33680,467 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
           </div>
         )}
 
-        {/* MODAL DE SUCESSO DA VENDA (COM ESCOLHA DO TIPO DE RECIBO) */}
-        {modalSucessoVenda && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-fadeIn font-sans">
-            <div className="bg-card text-card-foreground border border-border rounded-2xl max-w-lg w-full p-6 sm:p-7 space-y-6 shadow-2xl relative animate-scaleIn">
+        {/* MODAL DE SUCESSO DA VENDA (PARTÍCULAS GPU + CHECK ELÁSTICO + APPLE WALLET / BLACK CARD DIGITAL) */}
+        {modalSucessoVenda && (() => {
+          const dados = modalSucessoVenda.dadosRecibo || {};
+          const fin = dados.financeiro || {};
+          const itensSuc = Array.isArray(dados.itens) && dados.itens.length > 0 ? dados.itens : [];
 
-              {/* Botão de Fechar */}
-              <button
-                onClick={() => setModalSucessoVenda(null)}
-                className="absolute right-4 top-4 p-1.5 rounded-lg bg-surface border border-border hover:border-destructive text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
-                title="Fechar"
+          const somaItensOrig = itensSuc.reduce((acc, it) => {
+            const pOrig = parseMonetaryValue(it.preco_original ?? it.preco_base ?? it.preco_unitario ?? it.preco ?? it.valor ?? 0);
+            const q = Number(it.quantidade ?? it.qtd ?? 1) || 1;
+            return acc + (pOrig * q);
+          }, 0);
+
+          const somaItensVend = itensSuc.reduce((acc, it) => {
+            const pVend = parseMonetaryValue(it.preco_unitario ?? it.preco ?? it.valor ?? 0);
+            const q = Number(it.quantidade ?? it.qtd ?? 1) || 1;
+            const sub = parseMonetaryValue(it.subtotal ?? it.valor_total ?? (pVend * q));
+            return acc + (sub > 0 ? sub : (pVend * q));
+          }, 0);
+
+          const valorAvistaSuc = parseMonetaryValue(
+            fin.saldo_pagar_original ?? fin.total_novo_original ?? dados.preco_original ?? 0
+          ) || (somaItensOrig > 0 ? somaItensOrig : somaItensVend) || parseMonetaryValue(dados.valor_total ?? dados.total ?? 0);
+
+          const valorDetalhadoSuc = parseMonetaryValue(
+            fin.saldo_pagar ?? fin.total_novo ?? dados.total_pago ?? dados.valor_total ?? dados.total ?? 0
+          ) || somaItensVend || valorAvistaSuc;
+
+          const valorAtivoCard = abaReciboSucesso === 'AVISTA' ? valorAvistaSuc : valorDetalhadoSuc;
+
+          const listaPagsSuc = Array.isArray(fin.pagamentos) ? fin.pagamentos : (Array.isArray(dados.pagamentos) ? dados.pagamentos : []);
+          const metodoPrincipalStr = String(fin.metodo || dados.forma_pagamento || listaPagsSuc[0]?.metodo || 'PIX').toLowerCase();
+          const temPagamentoDinheiro =
+            metodoPrincipalStr.includes('dinheiro') ||
+            listaPagsSuc.some(p => String(p.metodo || p.forma || '').toLowerCase().includes('dinheiro'));
+
+          const somaRecebidaPags = listaPagsSuc.reduce((acc, p) => acc + parseMonetaryValue(p.valor ?? p.valor_pago ?? 0), 0);
+          const valorTrocoSuc = Math.max(
+            0,
+            parseMonetaryValue(fin.troco ?? dados.troco ?? 0) ||
+            (temPagamentoDinheiro && somaRecebidaPags > (valorDetalhadoSuc + 0.009) ? (somaRecebidaPags - valorDetalhadoSuc) : 0)
+          );
+
+          const idVendaCurto = String(dados.venda_id || (Array.isArray(modalSucessoVenda.venda) ? modalSucessoVenda.venda[0] : '') || '00000000')
+            .slice(0, 8)
+            .toUpperCase();
+
+          const dataObjSuc = dados.data ? new Date(dados.data) : new Date();
+          const dataHoraCurta = !isNaN(dataObjSuc.getTime())
+            ? dataObjSuc.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+            : new Date().toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+          const cliSuc = resolverClienteRecibo(dados, clientes);
+          const nomeClienteSuc = cliSuc?.nome || dados.cliente_nome || 'CONSUMIDOR FINAL';
+
+          const itemPrincipalSuc = itensSuc[0] || {};
+          const nomeAparelhoBase = itemPrincipalSuc.nome || itemPrincipalSuc.produto_nome || dados.produto_nome || 'Mercadoria PDV';
+          const nomeAparelhoDisplay = itensSuc.length > 1
+            ? `${nomeAparelhoBase} (+${itensSuc.length - 1})`
+            : nomeAparelhoBase;
+
+          const imeisSuc = itensSuc.map(it => it.imei || it.serial || it.numero_serie || it.produto?.imei || null).filter(Boolean);
+          const imeiPrincipalSuc = imeisSuc[0] || dados.imei || dados.imei_novo || '';
+
+          const seloLojaSuc = String(dados.filial_nome || company?.nome || 'MONKEY SHOP').toUpperCase();
+          const seloExibido = seloLojaSuc.includes('MONKEY') ? seloLojaSuc : `MONKEY SHOP · ${seloLojaSuc}`;
+
+          const parcelasSuc = Number(fin.parcelas || listaPagsSuc[0]?.parcelas || 1) || 1;
+          const isAdminFiscal = ['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(String(profile?.role || '').toUpperCase());
+          const nfeJaEmitidaSuc = dados.nfe_status === 'EMITIDA' && (dados.nfe_id || dados.nfe_pdf_url);
+
+          const formatarBrl = (v) => Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+          const handleCopiarImeiCard = async () => {
+            if (!imeiPrincipalSuc) return;
+            try {
+              await navigator.clipboard.writeText(String(imeiPrincipalSuc));
+              setImeiSucessoCopiado(true);
+              showToast('IMEI copiado!', 'success');
+              setTimeout(() => setImeiSucessoCopiado(false), 2200);
+            } catch (_) {
+              showToast('Não foi possível copiar o IMEI.', 'warning');
+            }
+          };
+
+          const handleWhatsAppSucesso = () => {
+            const foneDig = String(cliSuc?.telefone || dados.cliente_telefone || '').replace(/\D/g, '');
+            const foneWa = foneDig.length >= 10
+              ? (foneDig.startsWith('55') && foneDig.length >= 12 ? foneDig : `55${foneDig}`)
+              : '';
+
+            const linhasItens = itensSuc.map(it => {
+              const nm = it.nome || it.produto_nome || 'Produto';
+              const q = Number(it.quantidade ?? it.qtd ?? 1) || 1;
+              const im = it.imei || it.serial || null;
+              return `• ${q}x ${nm}${im ? ` (IMEI: ${im})` : ''}`;
+            }).join('\n');
+
+            const texto = [
+              `Olá, *${nomeClienteSuc}*! Compra concluída com sucesso na *${dados.filial_nome || 'Monkey Shop'}*:`,
+              '',
+              `🧾 *Pedido:* #${idVendaCurto} (${dataHoraCurta})`,
+              linhasItens || `• ${nomeAparelhoDisplay}`,
+              '',
+              `💰 *Total (${abaReciboSucesso === 'AVISTA' ? 'À Vista' : 'Detalhado'}):* R$ ${formatarBrl(valorAtivoCard)}`,
+              ...(abaReciboSucesso === 'DETALHADO' && parcelasSuc > 1 ? [`💳 *Parcelamento:* ${parcelasSuc}x de R$ ${formatarBrl(valorDetalhadoSuc / parcelasSuc)}`] : []),
+              ...(temPagamentoDinheiro && valorTrocoSuc > 0 ? [`💵 *Troco:* R$ ${formatarBrl(valorTrocoSuc)}`] : []),
+              ...(dados.nfe_id ? [`🔑 *Chave NF-e:* ${dados.nfe_id}`] : []),
+              '',
+              `Obrigado pela preferência!`
+            ].join('\n');
+
+            const waUrl = foneWa
+              ? `https://wa.me/${foneWa}?text=${encodeURIComponent(texto)}`
+              : `https://wa.me/?text=${encodeURIComponent(texto)}`;
+            window.open(waUrl, '_blank', 'noopener,noreferrer');
+          };
+
+          const handleAcaoFiscalSucesso = () => {
+            if (nfeJaEmitidaSuc) {
+              setChaveNfeCopiada(false);
+              setModalNfePdf({
+                chave: dados.nfe_id,
+                pdfUrl: dados.nfe_pdf_url,
+                xmlUrl: dados.nfe_xml_url || null,
+                xmlConteudo: dados.nfe_xml_conteudo || null,
+                numero: dados.nfe_numero,
+                serie: dados.nfe_serie,
+                protocolo: dados.nfe_protocolo || null,
+                ambiente: dados.nfe_ambiente || Number(fiscalAmbiente || 2),
+                reciboDados: dados
+              });
+              return;
+            }
+            if (!isAdminFiscal) {
+              showToast('Apenas administradores ou RH possuem permissão para emitir NF-e.', 'warning');
+              return;
+            }
+            handleEmitirNfePdv(dados);
+          };
+
+          // 12 partículas luminosas distribuídas em 360° (alternando esmeralda #2ce68a e roxo #a855f7)
+          const particulas = Array.from({ length: 12 }, (_, idx) => ({
+            angle: `${idx * 30}deg`,
+            delay: `${(idx % 4) * 22}ms`,
+            isEmerald: idx % 2 === 0
+          }));
+
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-3.5 sm:p-5 overflow-y-auto animate-fadeIn font-sans">
+              <div
+                key={sucessoAnimKey}
+                className="w-full max-w-[440px] bg-[#0e0e13] text-zinc-100 border border-white/10 rounded-[28px] p-5 sm:p-6 shadow-[0_28px_70px_rgba(0,0,0,0.85)] relative overflow-hidden"
               >
-                <X size={16} />
-              </button>
+                {/* Glow ambiente sutil de fundo */}
+                <div className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-72 h-40 rounded-full bg-[#2ce68a]/10 blur-3xl" />
 
-              {/* Cabeçalho de Sucesso */}
-              <div className="text-center space-y-2">
-                <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto shadow-lg shadow-emerald-950/30">
-                  <CheckCircle2 size={32} />
-                </div>
-                <h3 className="text-xl font-extrabold text-foreground tracking-tight">
-                  Venda Concluída com Sucesso!
-                </h3>
-                <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-                  A transação foi devidamente registrada e baixada no estoque. Escolha abaixo o modelo de recibo que deseja imprimir:
-                </p>
-              </div>
-
-              {/* Botões de Escolha de Recibo */}
-              <div className="space-y-3 pt-2">
-
-                {/* Botão 1: Recibo À Vista (Simplificado) */}
-                <button
-                  type="button"
-                  onClick={() => imprimirReciboPDV(modalSucessoVenda.dadosRecibo, 'AVISTA')}
-                  className="w-full text-left p-4 rounded-xl border border-border hover:border-emerald-500/50 bg-surface hover:bg-emerald-500/5 transition-all group cursor-pointer flex items-start gap-3.5 shadow-sm"
-                >
-                  <div className="p-3 rounded-xl bg-surface-elevated border border-border group-hover:border-emerald-500/40 group-hover:bg-emerald-500/15 text-muted-foreground group-hover:text-emerald-400 transition-colors shrink-0">
-                    <FileText size={22} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-bold text-foreground group-hover:text-emerald-400 transition-colors">
-                        Emitir Recibo À Vista (Simplificado)
-                      </h4>
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                        À Vista
-                      </span>
-                    </div>
-                    <p className="text-xs text-muted-foreground mt-1 leading-snug">
-                      Mostra apenas os produtos e o valor nominal à vista, sem discriminar acréscimos ou juros de máquina.
-                    </p>
-                  </div>
-                </button>
-
-                {/* Botão 2: Recibo Detalhado (Com Taxas e Parcelas) */}
-                <button
-                  type="button"
-                  onClick={() => imprimirReciboPDV(modalSucessoVenda.dadosRecibo, 'DETALHADO')}
-                  className="w-full text-left p-4 rounded-xl border border-[#6A0DAD]/40 hover:border-[#6A0DAD] bg-surface hover:bg-[#6A0DAD]/10 transition-all group cursor-pointer flex items-start gap-3.5 shadow-md shadow-[#6A0DAD]/10"
-                >
-                  <div className="p-3 rounded-xl bg-[#6A0DAD]/15 border border-[#6A0DAD]/30 text-[#A78BFA] group-hover:bg-[#6A0DAD] group-hover:text-white transition-all shrink-0">
-                    <CreditCard size={22} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-bold text-foreground group-hover:text-[#A78BFA] transition-colors flex items-center gap-1.5">
-                        Emitir Recibo Detalhado (Com Taxas e Parcelas)
-                      </h4>
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#6A0DAD]/20 text-[#A78BFA] border border-[#6A0DAD]/40">
-                        Completo
-                      </span>
-                    </div>
-                    <p className="text-xs text-muted-foreground mt-1 leading-snug">
-                      Discrimina parcelamento, valor total no crédito, split de pagamentos e todas as formas de pagamento.
-                    </p>
-                  </div>
-                </button>
-
-              </div>
-
-              {/* Botão Pular / Nova Venda */}
-              <div className="pt-2 border-t border-border flex justify-end">
+                {/* Botão Fechar discreto */}
                 <button
                   type="button"
                   onClick={() => setModalSucessoVenda(null)}
-                  className="w-full sm:w-auto px-6 py-2.5 bg-surface hover:bg-surface-elevated border border-border text-foreground font-bold text-xs rounded-xl transition-all cursor-pointer text-center"
+                  className="absolute right-4 top-4 z-20 p-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                  title="Fechar"
                 >
-                  Pular / Nova Venda &rarr;
+                  <X size={15} />
                 </button>
-              </div>
 
+                {/* ==============================================================
+                    0. PALCO DE PARTÍCULAS CONVERGINDO + CHECK VERDE ELÁSTICO SVG
+                   ============================================================== */}
+                <div className="flex flex-col items-center text-center pb-4">
+                  <div className="relative w-20 h-20 flex items-center justify-center">
+                    {/* 12 Partículas GPU convergindo em espiral */}
+                    {particulas.map((pt, idx) => (
+                      <span
+                        key={idx}
+                        className="wallet-particle"
+                        style={{
+                          '--angle': pt.angle,
+                          '--delay': pt.delay,
+                          backgroundColor: pt.isEmerald ? '#2ce68a' : '#a855f7',
+                          boxShadow: pt.isEmerald
+                            ? '0 0 12px 2px rgba(44, 230, 138, 0.85)'
+                            : '0 0 12px 2px rgba(168, 85, 247, 0.85)'
+                        }}
+                      />
+                    ))}
+
+                    {/* Onda de choque luminosa na fusão */}
+                    <span className="wallet-shockwave-ring absolute w-14 h-14 rounded-full border-2 border-[#2ce68a]/60 pointer-events-none" />
+
+                    {/* Círculo Verde Vibrante Elástico + Check SVG stroke-dashoffset */}
+                    <div className="wallet-check-circle w-14 h-14 rounded-full bg-[#2ce68a] shadow-[0_0_28px_rgba(44,230,138,0.45)] flex items-center justify-center relative z-10">
+                      <svg viewBox="0 0 28 28" className="w-7 h-7 block" fill="none" aria-hidden="true">
+                        <path
+                          d="M7.5 14.5 L12.2 19.2 L20.8 9.5"
+                          stroke="#071a10"
+                          strokeWidth="3.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="wallet-check-path"
+                        />
+                      </svg>
+                    </div>
+                  </div>
+
+                  {/* Título + Resumo imediato de Valor Total / Troco */}
+                  <div className="wallet-hero-text space-y-0.5 -mt-0.5">
+                    <h3 className="text-lg font-black text-white tracking-tight">
+                      Venda Concluída!
+                    </h3>
+                    <p className="text-xs font-mono text-zinc-400 flex items-center justify-center gap-2 flex-wrap">
+                      <span>
+                        Total: <strong className="text-zinc-100">R$ {formatarBrl(valorDetalhadoSuc)}</strong>
+                      </span>
+                      {temPagamentoDinheiro && (
+                        <>
+                          <span className="text-zinc-600">•</span>
+                          <span className="text-[#2ce68a] font-bold">
+                            Troco: R$ {formatarBrl(valorTrocoSuc)}
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* ==============================================================
+                    1. CARTÃO PASSE DIGITAL (APPLE WALLET / BLACK CARD) + AÇÕES
+                   ============================================================== */}
+                <div className="wallet-pass-reveal space-y-4">
+
+                  {/* PASSE DIGITAL ESCURO (rounded-[24px]) */}
+                  <div className="rounded-[24px] bg-gradient-to-br from-[#1b1b25] via-[#13131a] to-[#0a0a0f] border border-white/15 shadow-[0_18px_40px_rgba(0,0,0,0.65)] relative overflow-hidden">
+                    {/* Reflexo superior metálico */}
+                    <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent" />
+                    <div className="pointer-events-none absolute -right-12 -top-12 w-36 h-36 rounded-full bg-[#a855f7]/10 blur-2xl" />
+
+                    {/* Topo do Passe: Selo MONKEY SHOP + Badge PAGO */}
+                    <div className="px-5 pt-4 pb-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-6 h-6 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                            <Store size={13} className="text-[#a855f7]" />
+                          </span>
+                          <span className="text-[10.5px] font-black uppercase tracking-[0.14em] text-zinc-200 truncate">
+                            {seloExibido}
+                          </span>
+                        </div>
+
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-widest bg-[#2ce68a]/15 text-[#2ce68a] border border-[#2ce68a]/40 shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#2ce68a] shadow-[0_0_6px_#2ce68a]" />
+                          PAGO
+                        </span>
+                      </div>
+
+                      {/* Valor Total Grande em Fonte Monoespaçada + Pílula Verde de Troco */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
+                            {abaReciboSucesso === 'AVISTA' ? 'Valor Nominal (À Vista)' : 'Valor Total da Venda'}
+                          </span>
+                          {abaReciboSucesso === 'DETALHADO' && parcelasSuc > 1 && (
+                            <span className="text-[10px] font-mono font-bold text-purple-300 bg-[#a855f7]/15 border border-[#a855f7]/30 px-2 py-0.5 rounded-md">
+                              {parcelasSuc}x R$ {formatarBrl(valorDetalhadoSuc / parcelasSuc)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                          <div className="font-mono font-black text-3xl sm:text-[32px] tracking-tight text-white leading-none">
+                            <span className="text-base font-bold text-zinc-400 mr-1">R$</span>
+                            {formatarBrl(valorAtivoCard)}
+                          </div>
+
+                          {temPagamentoDinheiro && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-extrabold bg-[#2ce68a]/15 text-[#2ce68a] border border-[#2ce68a]/40">
+                              Troco: R$ {formatarBrl(valorTrocoSuc)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Linha Picotada estilo Passe Apple Wallet com Recortes Laterais */}
+                    <div className="relative flex items-center">
+                      <span className="w-3.5 h-3.5 rounded-full bg-[#0e0e13] border-r border-white/15 -ml-2 shrink-0" />
+                      <div className="flex-1 border-t border-dashed border-white/15 mx-1" />
+                      <span className="w-3.5 h-3.5 rounded-full bg-[#0e0e13] border-l border-white/15 -mr-2 shrink-0" />
+                    </div>
+
+                    {/* Grid 2x2: Cliente | ID/Data | Aparelho | IMEI Clicável */}
+                    <div className="px-5 pt-3.5 pb-4 grid grid-cols-2 gap-x-4 gap-y-3 bg-black/20">
+                      {/* 1. Cliente */}
+                      <div className="min-w-0">
+                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500 block">
+                          Cliente
+                        </span>
+                        <p className="text-xs font-bold text-zinc-100 truncate mt-0.5" title={nomeClienteSuc}>
+                          {nomeClienteSuc}
+                        </p>
+                      </div>
+
+                      {/* 2. ID / Data */}
+                      <div className="min-w-0 text-right">
+                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500 block">
+                          ID / Data
+                        </span>
+                        <p className="text-xs font-mono font-bold text-zinc-200 truncate mt-0.5">
+                          #{idVendaCurto} · {dataHoraCurta}
+                        </p>
+                      </div>
+
+                      {/* 3. Aparelho */}
+                      <div className="min-w-0">
+                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500 block">
+                          Aparelho / Item
+                        </span>
+                        <p className="text-xs font-bold text-zinc-100 truncate mt-0.5" title={nomeAparelhoDisplay}>
+                          {nomeAparelhoDisplay}
+                        </p>
+                      </div>
+
+                      {/* 4. IMEI Clicável para Copiar */}
+                      <div className="min-w-0 text-right">
+                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500 block">
+                          IMEI
+                        </span>
+                        {imeiPrincipalSuc ? (
+                          <button
+                            type="button"
+                            onClick={handleCopiarImeiCard}
+                            className={`mt-0.5 inline-flex items-center justify-end gap-1 max-w-full font-mono text-[11px] font-bold px-2 py-0.5 rounded-md border transition-all cursor-pointer ${
+                              imeiSucessoCopiado
+                                ? 'bg-[#2ce68a]/20 border-[#2ce68a]/50 text-[#2ce68a]'
+                                : 'bg-white/5 hover:bg-white/10 border-white/10 text-purple-200'
+                            }`}
+                            title="Clique para copiar o IMEI"
+                          >
+                            <span className="truncate">
+                              {imeiSucessoCopiado ? 'Copiado!' : imeiPrincipalSuc}
+                            </span>
+                            {imeiSucessoCopiado ? (
+                              <Check size={11} className="shrink-0" />
+                            ) : (
+                              <Copy size={10} className="text-zinc-400 shrink-0" />
+                            )}
+                          </button>
+                        ) : (
+                          <p className="text-[11px] font-mono text-zinc-500 mt-0.5 truncate">
+                            Sem serial
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* ==============================================================
+                      2. SELETOR SEGMENTADO (CUPOM À VISTA VS DETALHADO) + AÇÕES
+                     ============================================================== */}
+                  <div className="space-y-3">
+                    {/* Seletor Segmentado de 2 Abas com Valores Reais */}
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#16161e] border border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => setAbaReciboSucesso('AVISTA')}
+                        className={`py-2 px-3 rounded-xl text-left transition-all cursor-pointer border ${
+                          abaReciboSucesso === 'AVISTA'
+                            ? 'bg-[#232330] border-[#2ce68a]/45 shadow-md'
+                            : 'border-transparent hover:bg-white/5 opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`text-[11px] font-extrabold ${abaReciboSucesso === 'AVISTA' ? 'text-[#2ce68a]' : 'text-zinc-300'}`}>
+                            Cupom À Vista
+                          </span>
+                          {abaReciboSucesso === 'AVISTA' && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#2ce68a]" />
+                          )}
+                        </div>
+                        <span className="block font-mono text-xs font-bold text-white mt-0.5">
+                          R$ {formatarBrl(valorAvistaSuc)}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setAbaReciboSucesso('DETALHADO')}
+                        className={`py-2 px-3 rounded-xl text-left transition-all cursor-pointer border ${
+                          abaReciboSucesso === 'DETALHADO'
+                            ? 'bg-[#232330] border-[#a855f7]/55 shadow-md'
+                            : 'border-transparent hover:bg-white/5 opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`text-[11px] font-extrabold ${abaReciboSucesso === 'DETALHADO' ? 'text-purple-300' : 'text-zinc-300'}`}>
+                            Detalhado
+                          </span>
+                          {abaReciboSucesso === 'DETALHADO' && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#a855f7]" />
+                          )}
+                        </div>
+                        <span className="block font-mono text-xs font-bold text-white mt-0.5">
+                          R$ {formatarBrl(valorDetalhadoSuc)}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* 3 Botões Rápidos Lado a Lado: Imprimir 80mm | Emitir NF-e | WhatsApp */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => imprimirReciboPDV(modalSucessoVenda.dadosRecibo, abaReciboSucesso)}
+                        className="py-2.5 px-2 rounded-xl bg-[#181820] hover:bg-[#22222e] border border-white/10 hover:border-white/25 text-zinc-100 font-bold text-[11.5px] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer size={14} className="text-[#a855f7] shrink-0" />
+                        <span className="truncate">Imprimir 80mm</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleAcaoFiscalSucesso}
+                        disabled={isFiscalLoading}
+                        className={`py-2.5 px-2 rounded-xl border font-bold text-[11.5px] transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                          nfeJaEmitidaSuc
+                            ? 'bg-[#2ce68a]/15 hover:bg-[#2ce68a]/25 border-[#2ce68a]/40 text-[#2ce68a]'
+                            : 'bg-[#181820] hover:bg-[#22222e] border-white/10 hover:border-[#a855f7]/45 text-zinc-100'
+                        }`}
+                      >
+                        {isFiscalLoading ? (
+                          <Loader2 size={14} className="animate-spin text-[#a855f7] shrink-0" />
+                        ) : (
+                          <FileText size={14} className={nfeJaEmitidaSuc ? 'text-[#2ce68a] shrink-0' : 'text-[#a855f7] shrink-0'} />
+                        )}
+                        <span className="truncate">{nfeJaEmitidaSuc ? 'Ver DANFE' : 'Emitir NF-e'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleWhatsAppSucesso}
+                        className="py-2.5 px-2 rounded-xl bg-[#2ce68a]/12 hover:bg-[#2ce68a]/20 border border-[#2ce68a]/35 text-[#2ce68a] font-bold text-[11.5px] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <MessageCircle size={14} className="shrink-0" />
+                        <span className="truncate">WhatsApp</span>
+                      </button>
+                    </div>
+
+                    {/* Botão Principal Roxo: Concluir & Nova Venda → */}
+                    <button
+                      type="button"
+                      onClick={() => setModalSucessoVenda(null)}
+                      className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#7c3aed] to-[#6d28d9] hover:from-[#6d28d9] hover:to-[#5b21b6] text-white font-extrabold text-xs sm:text-sm tracking-wide shadow-lg shadow-[#7c3aed]/30 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>Concluir &amp; Nova Venda &rarr;</span>
+                    </button>
+                  </div>
+
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* MENU POPOVER FLUTUANTE ANCORADO NA LINHA DA VENDA (SEM BLOQUEAR NEM ESCURECER A TELA) */}
         {modalEscolhaRecibo && (() => {

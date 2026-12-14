@@ -434,3 +434,132 @@ html.light * {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   VENDA CONCLUÍDA: 12 PARTÍCULAS CONVERGINDO + CHECK ELÁSTICO + APPLE WALLET
+   (100% GPU-Only: transform, opacity & SVG stroke-dashoffset · ~1.15s)
+   ========================================================================== */
+@keyframes walletParticleConverge {
+  0% {
+    opacity: 0;
+    transform: rotate(calc(var(--angle) - 24deg)) translate3d(0, -145px, 0) scale3d(0.45, 0.45, 1);
+  }
+  18% {
+    opacity: 1;
+    transform: rotate(calc(var(--angle) - 16deg)) translate3d(0, -118px, 0) scale3d(1.15, 1.15, 1);
+  }
+  76% {
+    opacity: 1;
+    transform: rotate(calc(var(--angle) + 6deg)) translate3d(0, -22px, 0) scale3d(0.9, 0.9, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(calc(var(--angle) + 14deg)) translate3d(0, 0, 0) scale3d(0.15, 0.15, 1);
+  }
+}
+
+.wallet-particle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  margin-left: -3.5px;
+  border-radius: 9999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  opacity: 0;
+  animation: walletParticleConverge 0.46s cubic-bezier(0.32, 0, 0.2, 1) var(--delay, 0ms) 1 forwards;
+}
+
+@keyframes walletShockwave {
+  0% {
+    opacity: 0.75;
+    transform: scale3d(0.35, 0.35, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(2.15, 2.15, 1);
+  }
+}
+
+.wallet-shockwave-ring {
+  will-change: transform, opacity;
+  opacity: 0;
+  animation: walletShockwave 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.38s 1 forwards;
+}
+
+@keyframes walletCirclePop {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.12, 0.12, 1);
+  }
+  56% {
+    opacity: 1;
+    transform: scale3d(1.18, 1.18, 1);
+  }
+  78% {
+    opacity: 1;
+    transform: scale3d(0.94, 0.94, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+.wallet-check-circle {
+  will-change: transform, opacity;
+  opacity: 0;
+  animation: walletCirclePop 0.44s cubic-bezier(0.22, 1, 0.36, 1) 0.38s 1 forwards;
+}
+
+@keyframes walletCheckDraw {
+  0% {
+    stroke-dashoffset: 28;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.wallet-check-path {
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+  animation: walletCheckDraw 0.34s cubic-bezier(0.22, 1, 0.36, 1) 0.49s 1 forwards;
+}
+
+@keyframes walletHeroTextIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.wallet-hero-text {
+  will-change: transform, opacity;
+  opacity: 0;
+  animation: walletHeroTextIn 0.36s cubic-bezier(0.16, 1, 0.3, 1) 0.52s 1 forwards;
+}
+
+@keyframes walletPassReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale3d(0.97, 0.97, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+.wallet-pass-reveal {
+  will-change: transform, opacity;
+  opacity: 0;
+  animation: walletPassReveal 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.63s 1 forwards;
+}
