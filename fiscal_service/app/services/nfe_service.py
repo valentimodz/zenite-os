@@ -827,6 +827,41 @@ def processar_emissao_nfe_pa(req: EmitirNfeRequest, supabase_user_token: str = N
                     if node != inf_nfe_elem:
                         del node.attrib["Id"]
 
+                # Injetar <infAdic><infCpl>...</infCpl></infAdic> (Informações Complementares da NF-e)
+                raw_inf_cpl = str(
+                    getattr(req, "informacoes_complementares", None)
+                    or getattr(req, "inf_cpl", None)
+                    or ""
+                ).strip()
+                if raw_inf_cpl and inf_nfe_elem is not None:
+                    # SEFAZ TString proíbe quebras de linha (\r/\n); converte para separador limpo
+                    inf_cpl_flat = " | ".join(
+                        part.strip()
+                        for part in raw_inf_cpl.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                        if part.strip()
+                    )
+                    inf_cpl_clean = sanitizar_campo_fiscal(inf_cpl_flat, 2000, "")
+                    if inf_cpl_clean:
+                        ns_inf = etree.QName(inf_nfe_elem).namespace
+                        pfx_inf = f"{{{ns_inf}}}" if ns_inf else ""
+                        inf_adic_nodes = inf_nfe_elem.xpath("./*[local-name()='infAdic']")
+                        if inf_adic_nodes:
+                            inf_adic_el = inf_adic_nodes[0]
+                        else:
+                            inf_adic_el = etree.Element(f"{pfx_inf}infAdic")
+                            pag_ref = inf_nfe_elem.xpath("./*[local-name()='pag']")
+                            if pag_ref:
+                                pag_ref[-1].addnext(inf_adic_el)
+                            else:
+                                inf_nfe_elem.append(inf_adic_el)
+
+                        inf_cpl_nodes = inf_adic_el.xpath("./*[local-name()='infCpl']")
+                        if inf_cpl_nodes:
+                            inf_cpl_nodes[0].text = inf_cpl_clean
+                        else:
+                            inf_cpl_el = etree.SubElement(inf_adic_el, f"{pfx_inf}infCpl")
+                            inf_cpl_el.text = inf_cpl_clean
+
                 xml_assinado = certificado.assinar(xml_nao_assinado)
 
                 resposta_envio = comunicador.autorizacao(modelo="nfe", nota_fiscal=xml_assinado, id_lote=1)

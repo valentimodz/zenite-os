@@ -56,6 +56,8 @@ class EmitirNfeRequest(BaseModel):
     forma_pagamento: str = Field(default="DINHEIRO")
     filial_id: Optional[str] = None
     filial_nome: Optional[str] = None
+    informacoes_complementares: Optional[str] = Field(default=None, description="Informações complementares da NF-e (tag infCpl / Dados Adicionais da DANFE)")
+    inf_cpl: Optional[str] = None
     
     emitente: EmitenteFiscalModel
     cliente: ClienteFiscalModel

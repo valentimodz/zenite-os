@@ -1027,6 +1027,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
   const [nfeSerieAjuste, setNfeSerieAjuste] = useState('');
   const [nfeNumeroAjuste, setNfeNumeroAjuste] = useState('');
   const [salvandoNfeAjuste, setSalvandoNfeAjuste] = useState(false);
+  const [nfeInfCpl, setNfeInfCpl] = useState('');
   const [loadingAdmin, setLoadingAdmin] = useState(false);
 
   // --- VEXTRON LAB: MURAL E DIAGNÓSTICO ---
@@ -3029,6 +3030,42 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
       window.print();
     }, 120);
   };
+
+  // Pré-preencher automaticamente "Descrição / Informações Complementares da NF-e" ao abrir o recibo
+  useEffect(() => {
+    if (!pdvReciboAtivo || !pdvReciboDados) return;
+    if (pdvReciboDados.nfe_inf_cpl) {
+      setNfeInfCpl(pdvReciboDados.nfe_inf_cpl);
+      return;
+    }
+
+    const idCurto = pdvReciboDados.venda_id
+      ? String(pdvReciboDados.venda_id).slice(0, 8).toUpperCase()
+      : '00000000';
+
+    const rawDt = pdvReciboDados.data || pdvReciboDados.created_at || new Date().toISOString();
+    let ddmmaaaa = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    try {
+      const dtObj = new Date(rawDt);
+      if (!isNaN(dtObj.getTime())) {
+        ddmmaaaa = dtObj.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+      }
+    } catch (_) {}
+
+    const listaItens = Array.isArray(pdvReciboDados.itens) && pdvReciboDados.itens.length > 0
+      ? pdvReciboDados.itens
+      : (Array.isArray(pdvReciboDados.itens_venda) ? pdvReciboDados.itens_venda : []);
+    const imeisExtraidos = listaItens
+      .map(it => it.imei || it.serial || it.numero_serie || it.produto?.imei || null)
+      .filter(Boolean);
+    const imeiRef = imeisExtraidos[0] || pdvReciboDados.imei || pdvReciboDados.imei_novo || '';
+
+    const textoPadrao = imeiRef
+      ? `Venda #${idCurto} realizada em ${ddmmaaaa}. IMEI: ${imeiRef}. Garantia legal de 90 dias (Art. 26 CDC).`
+      : `Venda #${idCurto} realizada em ${ddmmaaaa}. Garantia legal de 90 dias (Art. 26 CDC).`;
+
+    setNfeInfCpl(textoPadrao);
+  }, [pdvReciboAtivo, pdvReciboDados?.venda_id]);
 
   useEffect(() => {
     if (!pdvReciboAtivo) {
@@ -6912,11 +6949,19 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
 
     setIsFiscalLoading(true);
     try {
+      const infCplTexto = String(
+        overrides?.informacoesComplementares ??
+        reciboDados?.nfe_inf_cpl ??
+        nfeInfCpl ??
+        ''
+      ).trim();
+
       const data = await emitirNfeVenda({
         vendaId: reciboDados.venda_id,
         ambiente: Number(fiscalAmbiente || 2), // 1 = Produção Oficial SEFAZ, 2 = Homologação
         serieOverride: overrides?.serieOverride ?? null,
         numeroOverride: overrides?.numeroOverride ?? null,
+        informacoesComplementares: infCplTexto || null,
       });
 
       if (!data || !data.sucesso) {
@@ -6934,6 +6979,7 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
         nfe_pdf_url: pdfUrl,
         nfe_xml_url: data.xml_url || reciboDados?.nfe_xml_url || null,
         nfe_xml_conteudo: data.xml_conteudo || reciboDados?.nfe_xml_conteudo || null,
+        nfe_inf_cpl: infCplTexto || reciboDados?.nfe_inf_cpl || null,
         nfe_ambiente: ambEmitido,
         nfe_status: 'EMITIDA'
       };
@@ -33259,33 +33305,47 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                       } bg-[#111114] p-5 sm:p-6 flex flex-col justify-between gap-4 lg:overflow-y-auto print:hidden`}
                     >
                       <div className="space-y-4">
-                        {/* Cabeçalho do Painel Direito */}
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
-                                {isAvista ? 'Recibo à Vista (80mm)' : 'Comprovante de Venda'}
-                              </h3>
-                              {isSegundaVia && (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/35">
-                                  2ª Via
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-xs text-zinc-400 font-mono mt-0.5">
-                              Pedido #{idVendaFormatado} · R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                            </p>
-                          </div>
+                        {/* Cabeçalho do Painel Direito com Data e Hora Exata da Venda */}
+                        {(() => {
+                          const rawVendaDate = pdvReciboDados.data || pdvReciboDados.created_at;
+                          const dtVendaObj = rawVendaDate ? new Date(rawVendaDate) : new Date();
+                          const dtValida = !isNaN(dtVendaObj.getTime()) ? dtVendaObj : new Date();
+                          const dataVendaDiaStr = dtValida.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+                          const horaVendaStr = dtValida.toLocaleTimeString('pt-BR', {
+                            timeZone: 'America/Sao_Paulo',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          });
 
-                          <button
-                            type="button"
-                            onClick={() => setPdvReciboAtivo(false)}
-                            className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 hover:border-red-500/50 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer shrink-0"
-                            title="Fechar"
-                          >
-                            <X size={16} />
-                          </button>
-                        </div>
+                          return (
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h3 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
+                                    {isAvista ? 'Recibo à Vista (80mm)' : 'Comprovante de Venda'}
+                                  </h3>
+                                  {isSegundaVia && (
+                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                      2ª Via
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-zinc-400 font-mono mt-0.5">
+                                  Pedido #{idVendaFormatado} • {dataVendaDiaStr} às {horaVendaStr} • R$ {totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => setPdvReciboAtivo(false)}
+                                className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 hover:border-red-500/50 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                                title="Fechar"
+                              >
+                                <X size={16} />
+                              </button>
+                            </div>
+                          );
+                        })()}
 
                         {/* 1. Card do Cliente + Botão Vincular / Alterar Cliente */}
                         <div className="bg-[#17171c] border border-white/10 rounded-xl p-3.5 space-y-2.5">
@@ -33463,123 +33523,225 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                           </div>
                         )}
 
-                        {/* 3. Card de Status da NF-e & Ajuste de Série/Nº */}
-                        <div className="bg-[#17171c] border border-white/10 rounded-xl p-3.5 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                              <ShieldCheck size={13} className={pdvReciboDados.nfe_status === 'EMITIDA' ? 'text-[#10b981]' : 'text-zinc-500'} />
-                              Status Fiscal (NF-e)
-                            </span>
-                            {pdvReciboDados.nfe_status === 'EMITIDA' ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-[#10b981]/15 text-[#10b981] border border-[#10b981]/35">
-                                <CheckCircle2 size={11} />
-                                Autorizada {pdvReciboDados.nfe_numero ? `· ${pdvReciboDados.nfe_serie ? `Série ${pdvReciboDados.nfe_serie} · ` : ''}Nº ${pdvReciboDados.nfe_numero}` : ''}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-zinc-800 text-zinc-400 border border-white/10">
-                                Não Emitida
-                              </span>
-                            )}
-                          </div>
+                        {/* 3. Card de Status da NF-e, Faixa Comparativa de Datas, infCpl & Ajuste de Série/Nº */}
+                        {(() => {
+                          const rawDtFiscal = pdvReciboDados.data || pdvReciboDados.created_at;
+                          const dtVendaFisc = rawDtFiscal && !isNaN(new Date(rawDtFiscal).getTime()) ? new Date(rawDtFiscal) : new Date();
+                          const dataVendaCompDia = dtVendaFisc.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+                          const horaVendaComp = dtVendaFisc.toLocaleTimeString('pt-BR', {
+                            timeZone: 'America/Sao_Paulo',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          });
+                          const hojeCompDia = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+                          const emissaoPosterior = dataVendaCompDia !== hojeCompDia;
 
-                          {pdvReciboDados.nfe_status !== 'EMITIDA' && ['VENDEDOR', 'GERENTE'].includes(profile?.role) && (
-                            <p className="text-[11px] text-amber-300/90 bg-amber-950/20 border border-amber-800/30 rounded-lg px-2.5 py-1.5">
-                              Apenas administradores ou RH possuem permissão para emitir documentos fiscais.
-                            </p>
-                          )}
+                          const inserirChipInfCpl = (trecho) => {
+                            if (!trecho) return;
+                            setNfeInfCpl(prev => {
+                              const base = String(prev || '').trim();
+                              if (!base) return trecho;
+                              if (base.toLowerCase().includes(trecho.toLowerCase())) return base;
+                              const sep = /[.!;]$/.test(base) ? ' ' : '. ';
+                              return `${base}${sep}${trecho}`.slice(0, 2000);
+                            });
+                          };
 
-                          {pdvReciboDados.nfe_status !== 'EMITIDA' && ['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(profile?.role) && (
-                            <div className="space-y-2">
-                              <div className="flex gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => handleEmitirNfePdv(pdvReciboDados)}
-                                  disabled={isFiscalLoading || salvandoNfeAjuste}
-                                  className="flex-1 bg-[#7c3aed]/20 hover:bg-[#7c3aed]/30 border border-[#7c3aed]/40 disabled:opacity-50 text-purple-200 font-bold py-2 px-3 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                                >
-                                  {isFiscalLoading ? (
-                                    <>
-                                      <Loader2 size={13} className="animate-spin" /> Emitindo na SEFAZ...
-                                    </>
-                                  ) : (
-                                    <>
-                                      <FileText size={13} /> Emitir Nota Fiscal (NF-e)
-                                    </>
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (nfeAjusteNumeracaoAberto) {
-                                      setNfeAjusteNumeracaoAberto(false);
-                                    } else {
-                                      abrirAjusteNumeracaoNfe(pdvReciboDados);
-                                    }
-                                  }}
-                                  disabled={isFiscalLoading || salvandoNfeAjuste}
-                                  className="px-2.5 py-2 rounded-lg text-[11px] font-bold bg-[#0b0b0e] hover:bg-zinc-900 border border-white/10 text-zinc-400 hover:text-zinc-100 transition-all cursor-pointer shrink-0"
-                                >
-                                  Ajustar Série / Nº
-                                </button>
+                          return (
+                            <div className="bg-[#17171c] border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                                  <ShieldCheck size={13} className={pdvReciboDados.nfe_status === 'EMITIDA' ? 'text-[#10b981]' : 'text-zinc-500'} />
+                                  Status Fiscal (NF-e)
+                                </span>
+                                {pdvReciboDados.nfe_status === 'EMITIDA' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase bg-[#10b981]/15 text-[#10b981] border border-[#10b981]/35">
+                                    <CheckCircle2 size={11} />
+                                    Autorizada {pdvReciboDados.nfe_numero ? `· ${pdvReciboDados.nfe_serie ? `Série ${pdvReciboDados.nfe_serie} · ` : ''}Nº ${pdvReciboDados.nfe_numero}` : ''}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-zinc-800 text-zinc-400 border border-white/10">
+                                    Não Emitida
+                                  </span>
+                                )}
                               </div>
 
-                              {nfeAjusteNumeracaoAberto && (
-                                <div className="bg-[#0b0b0e] border border-[#7c3aed]/35 rounded-xl p-3 flex flex-col gap-2">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[11px] font-bold text-purple-300">Ajuste Rápido de Numeração NF-e</span>
+                              {/* Faixa Comparativa: Data da Venda vs Data de Emissão NF-e */}
+                              <div className={`rounded-lg px-3 py-2 border flex items-center justify-between gap-2 flex-wrap text-[11px] ${
+                                emissaoPosterior && pdvReciboDados.nfe_status !== 'EMITIDA'
+                                  ? 'bg-amber-950/20 border-amber-500/30'
+                                  : 'bg-[#0b0b0e] border-white/10'
+                              }`}>
+                                <div className="flex items-center gap-1.5 font-mono">
+                                  <Calendar size={12} className="text-purple-400 shrink-0" />
+                                  <span className="text-zinc-400">Data da Venda:</span>
+                                  <strong className="text-zinc-100">{dataVendaCompDia} {horaVendaComp}</strong>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 font-mono">
+                                  <span className="text-zinc-500">Data de Emissão NF-e:</span>
+                                  <strong className={emissaoPosterior && pdvReciboDados.nfe_status !== 'EMITIDA' ? 'text-amber-300' : 'text-[#10b981]'}>
+                                    Hoje ({hojeCompDia})
+                                  </strong>
+                                  {emissaoPosterior && pdvReciboDados.nfe_status !== 'EMITIDA' && (
+                                    <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[9.5px] font-sans font-bold uppercase text-amber-300">
+                                      Posterior
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {pdvReciboDados.nfe_status !== 'EMITIDA' && ['VENDEDOR', 'GERENTE'].includes(profile?.role) && (
+                                <p className="text-[11px] text-amber-300/90 bg-amber-950/20 border border-amber-800/30 rounded-lg px-2.5 py-1.5">
+                                  Apenas administradores ou RH possuem permissão para emitir documentos fiscais.
+                                </p>
+                              )}
+
+                              {pdvReciboDados.nfe_status !== 'EMITIDA' && ['ADMIN', 'ADM', 'ADMINISTRADOR', 'RH', 'RH_ADMIN', 'SUPER_ADMIN', 'OWNER'].includes(profile?.role) && (
+                                <div className="space-y-2.5">
+                                  {/* Campo Descrição / Informações Complementares da NF-e (infCpl / Dados Adicionais) */}
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                                        Descrição / Informações Complementares da NF-e
+                                      </label>
+                                      <span className="text-[10px] font-mono text-zinc-500">
+                                        {nfeInfCpl.length}/2000
+                                      </span>
+                                    </div>
+                                    <textarea
+                                      rows={2}
+                                      maxLength={2000}
+                                      value={nfeInfCpl}
+                                      onChange={(e) => setNfeInfCpl(e.target.value)}
+                                      placeholder="Ex: Venda realizada em DD/MM/AAAA. IMEI vinculado e garantia legal..."
+                                      className="w-full bg-[#0b0b0e] border border-white/10 focus:border-[#7c3aed] rounded-lg px-2.5 py-2 text-xs text-zinc-100 placeholder-zinc-600 outline-none resize-y leading-snug"
+                                    />
+                                    {/* Chips de Inserção Rápida */}
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => inserirChipInfCpl(`Venda #${idVendaFormatado} realizada em ${dataVendaCompDia} às ${horaVendaComp}.`)}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#0b0b0e] hover:bg-[#7c3aed]/20 border border-white/10 hover:border-[#7c3aed]/40 text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
+                                      >
+                                        + Data da Venda
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => inserirChipInfCpl(`IMEI: ${imeisNoRecibo.length > 0 ? imeisNoRecibo.join(', ') : 'Não aplicável'}.`)}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#0b0b0e] hover:bg-[#7c3aed]/20 border border-white/10 hover:border-[#7c3aed]/40 text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
+                                      >
+                                        + IMEI
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => inserirChipInfCpl('Garantia legal de 90 dias (Art. 26 CDC).')}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#0b0b0e] hover:bg-[#7c3aed]/20 border border-white/10 hover:border-[#7c3aed]/40 text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
+                                      >
+                                        + Garantia 90d
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => inserirChipInfCpl(`Pagamento: ${descricaoPagamento}${parcelamentoTexto ? ` (${parcelamentoTexto})` : ''}.`)}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#0b0b0e] hover:bg-[#7c3aed]/20 border border-white/10 hover:border-[#7c3aed]/40 text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
+                                      >
+                                        + Pagamento
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex gap-2">
                                     <button
                                       type="button"
-                                      onClick={() => setNfeAjusteNumeracaoAberto(false)}
-                                      className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                                      onClick={() => handleEmitirNfePdv(pdvReciboDados, { informacoesComplementares: nfeInfCpl })}
+                                      disabled={isFiscalLoading || salvandoNfeAjuste}
+                                      className="flex-1 bg-[#7c3aed]/20 hover:bg-[#7c3aed]/30 border border-[#7c3aed]/40 disabled:opacity-50 text-purple-200 font-bold py-2 px-3 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                                     >
-                                      Fechar
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <label className="flex flex-col gap-1 text-[10px] font-bold text-zinc-400 uppercase">
-                                      Série
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        value={nfeSerieAjuste}
-                                        onChange={(e) => setNfeSerieAjuste(e.target.value)}
-                                        className="bg-[#17171c] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#7c3aed]"
-                                      />
-                                    </label>
-                                    <label className="flex flex-col gap-1 text-[10px] font-bold text-zinc-400 uppercase">
-                                      Próximo Nº
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        value={nfeNumeroAjuste}
-                                        onChange={(e) => setNfeNumeroAjuste(e.target.value)}
-                                        className="bg-[#17171c] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#7c3aed]"
-                                      />
-                                    </label>
-                                  </div>
-                                  <div className="flex gap-2 justify-end pt-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSalvarAjusteNumeracaoNfe(false)}
-                                      disabled={salvandoNfeAjuste || isFiscalLoading}
-                                      className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 cursor-pointer disabled:opacity-50"
-                                    >
-                                      {salvandoNfeAjuste ? 'Salvando...' : 'Salvar'}
+                                      {isFiscalLoading ? (
+                                        <>
+                                          <Loader2 size={13} className="animate-spin" /> Emitindo na SEFAZ...
+                                        </>
+                                      ) : (
+                                        <>
+                                          <FileText size={13} /> Emitir Nota Fiscal (NF-e)
+                                        </>
+                                      )}
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => handleSalvarAjusteNumeracaoNfe(true)}
-                                      disabled={salvandoNfeAjuste || isFiscalLoading}
-                                      className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#7c3aed] hover:bg-[#6d28d9] text-white cursor-pointer disabled:opacity-50"
+                                      onClick={() => {
+                                        if (nfeAjusteNumeracaoAberto) {
+                                          setNfeAjusteNumeracaoAberto(false);
+                                        } else {
+                                          abrirAjusteNumeracaoNfe(pdvReciboDados);
+                                        }
+                                      }}
+                                      disabled={isFiscalLoading || salvandoNfeAjuste}
+                                      className="px-2.5 py-2 rounded-lg text-[11px] font-bold bg-[#0b0b0e] hover:bg-zinc-900 border border-white/10 text-zinc-400 hover:text-zinc-100 transition-all cursor-pointer shrink-0"
                                     >
-                                      {salvandoNfeAjuste || isFiscalLoading ? 'Processando...' : 'Salvar e Emitir'}
+                                      Ajustar Série / Nº
                                     </button>
                                   </div>
+
+                                  {nfeAjusteNumeracaoAberto && (
+                                    <div className="bg-[#0b0b0e] border border-[#7c3aed]/35 rounded-xl p-3 flex flex-col gap-2">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[11px] font-bold text-purple-300">Ajuste Rápido de Numeração NF-e</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setNfeAjusteNumeracaoAberto(false)}
+                                          className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                                        >
+                                          Fechar
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-2">
+                                        <label className="flex flex-col gap-1 text-[10px] font-bold text-zinc-400 uppercase">
+                                          Série
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            value={nfeSerieAjuste}
+                                            onChange={(e) => setNfeSerieAjuste(e.target.value)}
+                                            className="bg-[#17171c] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#7c3aed]"
+                                          />
+                                        </label>
+                                        <label className="flex flex-col gap-1 text-[10px] font-bold text-zinc-400 uppercase">
+                                          Próximo Nº
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            value={nfeNumeroAjuste}
+                                            onChange={(e) => setNfeNumeroAjuste(e.target.value)}
+                                            className="bg-[#17171c] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#7c3aed]"
+                                          />
+                                        </label>
+                                      </div>
+                                      <div className="flex gap-2 justify-end pt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSalvarAjusteNumeracaoNfe(false)}
+                                          disabled={salvandoNfeAjuste || isFiscalLoading}
+                                          className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 cursor-pointer disabled:opacity-50"
+                                        >
+                                          {salvandoNfeAjuste ? 'Salvando...' : 'Salvar'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSalvarAjusteNumeracaoNfe(true)}
+                                          disabled={salvandoNfeAjuste || isFiscalLoading}
+                                          className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#7c3aed] hover:bg-[#6d28d9] text-white cursor-pointer disabled:opacity-50"
+                                        >
+                                          {salvandoNfeAjuste || isFiscalLoading ? 'Processando...' : 'Salvar e Emitir'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
-                          )}
-                        </div>
+                          );
+                        })()}
 
                         {/* 4. Botões Principais de Ação (sem emojis duplicados) */}
                         <div className="space-y-2.5 pt-1">
@@ -35129,8 +35291,13 @@ export default function Dashboard({ session, profileDataProps, initialView }) {
                         <div className="mt-1.5 border border-zinc-800 p-1.5 bg-zinc-50/60">
                           <div className="text-[6.5px] font-bold uppercase text-zinc-500">Dados Adicionais / Informações Complementares</div>
                           <div className="text-[7.5px] text-zinc-700 leading-snug">
+                            {(vendaCtx.nfe_inf_cpl || nfeInfCpl) && (
+                              <span className="font-semibold text-zinc-900 block mb-0.5">
+                                {vendaCtx.nfe_inf_cpl || nfeInfCpl}
+                              </span>
+                            )}
                             Documento emitido por ME ou EPP optante pelo Simples Nacional.
-                            {imeisVinculados.length > 0 ? ` Aparelho(s) IMEI: ${imeisVinculados.join(', ')}.` : ''}
+                            {!(vendaCtx.nfe_inf_cpl || nfeInfCpl) && imeisVinculados.length > 0 ? ` Aparelho(s) IMEI: ${imeisVinculados.join(', ')}.` : ''}
                           </div>
                         </div>
                       </div>

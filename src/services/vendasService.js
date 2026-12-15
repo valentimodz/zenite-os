@@ -364,7 +364,13 @@ export async function salvarNumeracaoFiscal({ filialId = null, empresaId = null,
  * @param {number} [params.serieOverride] Série manual opcional
  * @param {number} [params.numeroOverride] Número inicial manual opcional
  */
-export async function emitirNfeVenda({ vendaId, ambiente = 2, serieOverride = null, numeroOverride = null }) {
+export async function emitirNfeVenda({
+    vendaId,
+    ambiente = 2,
+    serieOverride = null,
+    numeroOverride = null,
+    informacoesComplementares = null
+}) {
     if (!vendaId) {
         throw new Error('ID da venda não fornecido para emissão fiscal.');
     }
@@ -628,6 +634,10 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2, serieOverride = nu
         ? parseInt(numeroOverride, 10)
         : numeracaoDb.proximoNumero;
 
+    const infCplFinal = (informacoesComplementares && String(informacoesComplementares).trim())
+        ? String(informacoesComplementares).trim()
+        : null;
+
     const payload = {
         venda_id: venda.id,
         empresa_id: empresaId,
@@ -638,6 +648,8 @@ export async function emitirNfeVenda({ vendaId, ambiente = 2, serieOverride = nu
         forma_pagamento: venda.forma_pagamento || 'DINHEIRO',
         filial_id: filialId || null,
         filial_nome: filial?.nome || filial?.razao_social || venda.filial_nome || null,
+        informacoes_complementares: infCplFinal,
+        inf_cpl: infCplFinal,
         emitente: {
             cnpj: configFiscal.cnpj || filial?.cnpj || empresa?.cnpj || '51450569000190',
             razao_social: filial?.razao_social || empresa?.razao_social || empresa?.name || 'Empresa Emissora',

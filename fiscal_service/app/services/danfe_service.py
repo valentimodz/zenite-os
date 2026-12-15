@@ -634,10 +634,25 @@ FOLHA 1/1</font>
 
     trib_fed = total_produtos * 0.1345
     trib_est = total_produtos * 0.1700
-    
+
+    raw_inf_cpl_pdf = str(
+        getattr(req, "informacoes_complementares", None)
+        or getattr(req, "inf_cpl", None)
+        or ""
+    ).strip()
+    bloco_inf_cpl_custom = ""
+    if raw_inf_cpl_pdf:
+        linhas_custom = "<br/>".join(
+            _esc(linha.strip())
+            for linha in raw_inf_cpl_pdf.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            if linha.strip()
+        )
+        if linhas_custom:
+            bloco_inf_cpl_custom = f"{linhas_custom}<br/>"
+
     info_compl_html = f"""<b>INFORMAÇÕES COMPLEMENTARES</b><br/>
 <font size=6.5>
-Documento emitido por ME ou EPP optante pelo Simples Nacional.<br/>
+{bloco_inf_cpl_custom}Documento emitido por ME ou EPP optante pelo Simples Nacional.<br/>
 Não gera direito a crédito fiscal de IPI.<br/>
 Trib aprox: Fed: R$ {_format_moeda(trib_fed)} (13,45%), Est: R$ {_format_moeda(trib_est)} (17,00%), Mun: R$ 0,00 (0,00%). Fonte: IBPT/empresometro.com.br/PA.<br/>
 Identificador da Venda: {_esc(req.venda_id)} | Protocolo SEFAZ-PA: {_esc(protocolo)}
